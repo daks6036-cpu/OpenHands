@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { processFiles, processImages } from "#/utils/file-processing";
 
 const reads = vi.hoisted(() => ({
-  arrayBuffers: [] as string[],
   dataUrls: [] as string[],
 }));
 
@@ -23,24 +22,20 @@ class ControlledFileReader {
     });
   }
 
-  readAsArrayBuffer(file: File) {
-    reads.arrayBuffers.push(file.name);
-    this.finish(file);
-  }
-
   readAsDataURL(file: File) {
     reads.dataUrls.push(file.name);
     this.finish(file);
   }
 }
 
-function file(name: string, type = "text/plain") {
-  return new File(["content"], name, { type });
+function file(name: string, type = "text/plain", size?: number) {
+  const created = new File(["content"], name, { type });
+  if (size !== undefined) Object.defineProperty(created, "size", { value: size });
+  return created;
 }
 
 describe("file processing", () => {
   beforeEach(() => {
-    reads.arrayBuffers = [];
     reads.dataUrls = [];
     vi.stubGlobal("FileReader", ControlledFileReader);
   });
@@ -49,36 +44,27 @@ describe("file processing", () => {
     vi.unstubAllGlobals();
   });
 
-  it("returns successful files in input order while retaining read failures", async () => {
+  it("stages regular files without reading their bytes", async () => {
     const first = file("first.txt");
-    const failed = file("error-report.txt");
-    const last = file("last.txt");
+    const last = file("last.zip", "application/zip", 900 * 1024 * 1024);
 
-    const result = await processFiles([first, failed, last]);
+    const result = await processFiles([first, last]);
 
-    expect(reads.arrayBuffers).toEqual([
-      "first.txt",
-      "error-report.txt",
-      "last.txt",
-    ]);
     expect(result.successful).toEqual([first, last]);
-    expect(result.failed).toEqual([
-      {
-        file: failed,
-        error: new Error("Failed to read file: error-report.txt"),
-      },
-    ]);
+    expect(result.failed).toEqual([]);
+    // A large archive must not be pulled into page memory.
+    expect(reads.dataUrls).toEqual([]);
   });
 
-  it("reports aborted regular-file reads", async () => {
-    const aborted = file("abort-upload.txt");
+  it("rejects a file that reports no readable bytes", async () => {
+    const empty = file("empty.bin", "application/octet-stream", 0);
 
-    await expect(processFiles([aborted])).resolves.toEqual({
+    await expect(processFiles([empty])).resolves.toEqual({
       successful: [],
       failed: [
         {
-          file: aborted,
-          error: new Error("File reading was aborted: abort-upload.txt"),
+          file: empty,
+          error: new Error("The file is empty or can no longer be read."),
         },
       ],
     });
@@ -118,7 +104,6 @@ describe("file processing", () => {
       successful: [],
       failed: [],
     });
-    expect(reads.arrayBuffers).toEqual([]);
     expect(reads.dataUrls).toEqual([]);
   });
 });

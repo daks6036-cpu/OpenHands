@@ -770,7 +770,7 @@ describe("Sidebar", () => {
     for (const testId of [
       "sidebar-conversations-link",
       "sidebar-automations-link",
-      "sidebar-skills-link",
+      "sidebar-library-link",
     ]) {
       const link = screen.getByTestId(testId);
       expect(link.querySelector("svg")).not.toBeNull();
@@ -785,20 +785,20 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("sidebar-conversations-link")).toHaveTextContent(
       "New Chat",
     );
-    expect(screen.getByTestId("sidebar-skills-link")).toHaveTextContent(
-      "Customize",
+    expect(screen.getByTestId("sidebar-library-link")).toHaveTextContent(
+      "MCP & Skills",
     );
     expect(screen.getByTestId("sidebar-automations-link")).toHaveTextContent(
       "Automate",
     );
   });
 
-  it.each(["/customize", "/mcp", "/skills", "/plugins", "/apps"])(
-    "marks the Customize row as the current page on %s",
+  it.each(["/library", "/customize", "/mcp", "/skills", "/plugins", "/apps"])(
+    "marks the MCP & Skills row as the current page on %s",
     (path) => {
       renderSidebar(path);
 
-      expect(screen.getByTestId("sidebar-skills-link")).toHaveAttribute(
+      expect(screen.getByTestId("sidebar-library-link")).toHaveAttribute(
         "aria-current",
         "page",
       );
@@ -806,11 +806,11 @@ describe("Sidebar", () => {
   );
 
   it.each(["/conversations", "/automations"])(
-    "does not mark the Customize row as current on %s",
+    "does not mark the MCP & Skills row as current on %s",
     (path) => {
       renderSidebar(path);
 
-      expect(screen.getByTestId("sidebar-skills-link")).not.toHaveAttribute(
+      expect(screen.getByTestId("sidebar-library-link")).not.toHaveAttribute(
         "aria-current",
       );
     },
@@ -820,18 +820,18 @@ describe("Sidebar", () => {
     // Arrange: the mocked active backend is `local` with no org.
     const pinKey = getPinnedHomeRouteKey("local", null);
     const { navigate } = renderSidebar("/conversations");
-    const pinToggle = screen.getByTestId("sidebar-pin-home-toggle-customize");
+    const pinToggle = screen.getByTestId("sidebar-pin-home-toggle-automations");
     expect(pinToggle).toHaveAttribute("aria-pressed", "false");
     expect(pinToggle).toHaveAttribute("aria-label", "Pin as home page");
 
-    // Act: pin Customize as the home page.
+    // Act: pin Automate as the home page.
     fireEvent.click(pinToggle);
 
     // Assert: the toggle flips and the pin persists for the active backend.
     expect(pinToggle).toHaveAttribute("aria-pressed", "true");
     expect(pinToggle).toHaveAttribute("aria-label", "Unpin as home page");
     expect(window.localStorage.getItem(pinKey)).toBe(
-      JSON.stringify("/customize"),
+      JSON.stringify("/automations"),
     );
     expect(navigate).not.toHaveBeenCalled();
 
@@ -841,7 +841,7 @@ describe("Sidebar", () => {
     // Assert: the pin is gone.
     expect(pinToggle).toHaveAttribute("aria-pressed", "false");
     expect(window.localStorage.getItem(pinKey)).not.toBe(
-      JSON.stringify("/customize"),
+      JSON.stringify("/automations"),
     );
   });
 });

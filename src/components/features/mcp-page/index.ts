@@ -1,6 +1,8 @@
 export { InstalledServersSection } from "./installed-servers-section";
 export { InstalledServerCard } from "./installed-server-card";
 export { MarketplaceSection } from "./marketplace-section";
+export { BundledConnectorsSection } from "./bundled-connectors-section";
+export { EvercodeConnectorTools } from "./evercode-connector-tools";
 export { MarketplaceCard } from "./marketplace-card";
 export { InstallServerModal } from "./install-server-modal";
 export { SaveAsSecretToggle } from "./save-as-secret-toggle";

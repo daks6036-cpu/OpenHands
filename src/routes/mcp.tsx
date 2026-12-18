@@ -27,11 +27,13 @@ import { MCPServerConfig } from "#/types/mcp-server";
 import { flattenMcpConfig } from "#/utils/mcp-installed-servers";
 import {
   InstalledServersSection,
+  BundledConnectorsSection,
   McpToolbar,
   MarketplaceSection,
   InstallServerModal,
   CustomServerEditor,
   McpManagedInSettings,
+  EvercodeConnectorTools,
   type McpSectionFilter,
 } from "#/components/features/mcp-page";
 
@@ -58,11 +60,29 @@ export default function MCPPage() {
   const [sectionFilter, setSectionFilter] =
     React.useState<McpSectionFilter>("all");
 
+  // /mcp?add=1 arrives from the home shortcuts: open the custom editor at
+  // once, then drop the flag so a reload does not reopen it. Reading the URL
+  // directly keeps this page renderable without a router (unit tests).
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("add") !== "1") return;
+    setEditingServer({ id: "", type: "sse" });
+    url.searchParams.delete("add");
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+  }, []);
+
   const mcpConfig =
     settings?.mcp_config ??
     parseMcpConfig(settings?.agent_settings?.mcp_config);
   const allServers = flattenMcpConfig(mcpConfig);
   const mcpMarketplace = getMcpMarketplaceCatalog(MCP_MARKETPLACE);
+  const enabledServerCount = allServers.filter(
+    (server) => server.enabled !== false,
+  ).length;
 
   // Filter installed servers by the search query. We pair each server
   // with its catalog entry (if any) so the search can match friendly
@@ -149,6 +169,17 @@ export default function MCPPage() {
                 <div className="max-w-2xl text-sm text-tertiary-light">
                   {t(I18nKey.MCP$PAGE_DESCRIPTION)}
                 </div>
+                <p
+                  data-testid="mcp-server-summary"
+                  className="text-xs text-tertiary-alt"
+                >
+                  {allServers.length === 0
+                    ? t(I18nKey.MCP$SERVER_SUMMARY_EMPTY)
+                    : t(I18nKey.MCP$SERVER_SUMMARY, {
+                        count: allServers.length,
+                        active: enabledServerCount,
+                      })}
+                </p>
               </div>
               <BrandButton
                 type="button"
@@ -162,12 +193,26 @@ export default function MCPPage() {
             </div>
           </div>
 
+          <EvercodeConnectorTools servers={allServers} />
+
           <McpToolbar
             search={searchQuery}
             onSearchChange={setSearchQuery}
             sectionFilter={sectionFilter}
             onSectionFilterChange={setSectionFilter}
           />
+
+          {sectionFilter !== "installed" ? (
+            <BundledConnectorsSection
+              installedNames={
+                new Set(
+                  allServers
+                    .map((server) => server.name)
+                    .filter((name): name is string => !!name),
+                )
+              }
+            />
+          ) : null}
 
           {sectionFilter !== "library" ? (
             <section className="flex flex-col gap-3">

@@ -1,0 +1,1049 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import {
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  CircleAlert,
+  KeyRound,
+  Loader2,
+  Plug,
+  ShieldCheck,
+} from "lucide-react";
+import { BrandMark } from "#/components/shared/brand/brand-mark";
+import { FoundationCredit } from "#/components/shared/brand/attribution";
+import { Mascot } from "#/components/shared/brand/mascot";
+import { RatingSummaryBlock } from "#/components/features/home/rating-summary";
+import { BRAND } from "#/utils/brand";
+import {
+  createAccount,
+  createGuestSession,
+  createSession,
+  getAccount,
+  getDeviceKey,
+  hasVault,
+  setAccountToken,
+  unlockVault,
+} from "#/utils/local-vault";
+import {
+  finishGoogleSignIn,
+  getAppleClientId,
+  getGoogleClientId,
+  startGoogleSignIn,
+} from "#/utils/oauth";
+import {
+  addProviderKey,
+  getControlPlaneState,
+  guestAccount,
+  loginAccount,
+  oauthAccount,
+  registerAccount,
+  uploadMcpFile,
+  type ControlPlaneState,
+} from "#/utils/control-plane";
+import "#/styles/brand.css";
+
+type Mode = "sign-up" | "sign-in";
+type Step = "account" | "api-key" | "mcp";
+
+const PROOF_POINTS = [
+  {
+    label: "always on",
+    title: "Runs on a schedule, not on a prompt",
+    body: "Pick a repo and a task. It keeps working after the tab closes.",
+  },
+  {
+    label: "no gatekeeping",
+    title: "Acts first, then reports",
+    body: "No approval dialog for every file. You get a run log of what changed.",
+  },
+  {
+    label: "any app",
+    title: "Drops into the tools you already use",
+    body: "One embed link puts the same agent inside your product.",
+  },
+];
+
+function GoogleGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2a7 7 0 0 1-6.6-4.8H1.4v3.1A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.4 14.5a7.2 7.2 0 0 1 0-4.6V6.8H1.4a12 12 0 0 0 0 10.7l4-3Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.8c1.8 0 3.3.6 4.5 1.8l3.3-3.3A11.6 11.6 0 0 0 12 0 12 12 0 0 0 1.4 6.8l4 3.1A7 7 0 0 1 12 4.8Z"
+      />
+    </svg>
+  );
+}
+
+function AppleGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M16.7 12.7c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.6.9-.8 0-1.9-.9-3.1-.9-1.6 0-3.1.9-3.9 2.4-1.7 2.9-.4 7.2 1.2 9.5.8 1.1 1.7 2.4 3 2.4 1.2 0 1.6-.8 3.1-.8 1.4 0 1.8.8 3.1.8 1.3 0 2.1-1.2 2.9-2.3.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.6-3.7ZM14.3 5.4c.7-.8 1.1-1.9 1-3-1 0-2.2.6-2.9 1.5-.6.7-1.2 1.9-1 3 1.1.1 2.2-.6 2.9-1.5Z"
+      />
+    </svg>
+  );
+}
+
+function SetupNote({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="mt-2 rounded-lg border border-[color:var(--ec-line)] bg-black/30 px-3 py-2 text-xs leading-relaxed text-[color:var(--ec-bone-faint)]">
+      {children}
+    </p>
+  );
+}
+
+function StepDots({ step }: { step: Step }) {
+  const steps: [Step, string][] = [
+    ["account", "Account"],
+    ["api-key", "API key"],
+    ["mcp", "MCP"],
+  ];
+  return (
+    <div className="ec-tabs-scroll ec-mono mb-7 flex max-w-full items-center gap-2 whitespace-nowrap pb-1 text-[10.5px] uppercase tracking-[0.12em]">
+      {steps.map(([value, label], index) => {
+        const active = value === step;
+        const past =
+          (step === "api-key" && value === "account") ||
+          (step === "mcp" && value !== "mcp");
+        return (
+          <span key={value} className="flex items-center gap-2">
+            {index > 0 ? (
+              <span className={`ec-step-line ${past || active ? "ec-step-line-on" : ""}`} />
+            ) : null}
+            <span
+              className={`flex items-center gap-1.5 ${
+                active
+                  ? "text-[color:var(--ec-acid)]"
+                  : past
+                    ? "text-[color:var(--ec-bone-dim)]"
+                    : "text-[color:var(--ec-bone-faint)]"
+              }`}
+            >
+              <span
+                className={`ec-step-dot ${active ? "ec-step-dot-on" : past ? "ec-step-dot-done" : ""}`}
+              >
+                {index + 1}
+              </span>
+              {label}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function LoginPage() {
+  const navigate = useNavigate();
+  const [mode, setMode] = useState<Mode>("sign-up");
+  const [step, setStep] = useState<Step>("account");
+  const [email, setEmail] = useState(() => getAccount()?.email ?? "");
+  const [name, setName] = useState(getAccount()?.name ?? "");
+  const [passphrase, setPassphrase] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [oauthSetup, setOauthSetup] = useState<"google" | "apple" | null>(null);
+
+  // Step 2: API key
+  const [server, setServer] = useState<ControlPlaneState | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [provider, setProvider] = useState("openai");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyNote, setKeyNote] = useState<string | null>(null);
+  const [keyNoteOk, setKeyNoteOk] = useState(true);
+
+  // Step 3: MCP (optional)
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null);
+  const [mcpNote, setMcpNote] = useState<string | null>(null);
+  const [customName, setCustomName] = useState("");
+  const [customCommand, setCustomCommand] = useState("");
+  const [customArgs, setCustomArgs] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+
+  const googleClientId = useMemo(getGoogleClientId, []);
+  const appleClientId = useMemo(getAppleClientId, []);
+  const returning = useMemo(() => hasVault(), []);
+
+  const loadServer = async () => {
+    try {
+      const next = await getControlPlaneState();
+      setServer(next);
+      setServerError(null);
+      setProvider((current) =>
+        next.providerCatalog.some((entry) => entry.id === current)
+          ? current
+          : (next.providerCatalog[0]?.id ?? current),
+      );
+    } catch (cause) {
+      setServerError(
+        cause instanceof Error ? cause.message : "Could not reach the server.",
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (step === "api-key" || step === "mcp") void loadServer();
+  }, [step]);
+
+  useEffect(() => {
+    let cancelled = false;
+    finishGoogleSignIn()
+      .then(async (profile) => {
+        if (cancelled || !profile) return;
+        const account = getAccount() ?? {
+          email: profile.email,
+          name: profile.name,
+          provider: "google" as const,
+          createdAt: new Date().toISOString(),
+        };
+        const result = await oauthAccount({
+          email: profile.email,
+          name: profile.name,
+          provider: "google",
+          deviceKey: getDeviceKey(),
+        });
+        setAccountToken(result.token);
+        createSession({ ...account, email: profile.email, name: profile.name, provider: "google" });
+        setStep("api-key");
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setError(cause instanceof Error ? cause.message : "Google sign-in failed.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleGoogle = () => {
+    setError(null);
+    if (!googleClientId) {
+      setOauthSetup("google");
+      return;
+    }
+    try {
+      startGoogleSignIn();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Google sign-in failed.");
+    }
+  };
+
+  const handleApple = () => {
+    setError(null);
+    if (!appleClientId) {
+      setOauthSetup("apple");
+      return;
+    }
+    setNotice("Apple sign-in is configured. Finish the server-side handshake in your deployment.");
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    const cleanEmail = email.trim().toLowerCase();
+    const signingIn = mode === "sign-in" || returning;
+    if (!cleanEmail) {
+      setError("Enter your email to continue. The email field cannot be empty.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Enter a valid email address, for example you@company.com.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (signingIn) {
+        const localAccount = getAccount();
+        let serverAccount = {
+          email: cleanEmail,
+          name: localAccount?.name ?? cleanEmail.split("@")[0],
+          provider: localAccount?.provider ?? "email",
+          createdAt: localAccount?.createdAt ?? new Date().toISOString(),
+        };
+        let token = "";
+        try {
+          const result = await loginAccount({ email: cleanEmail, passphrase });
+          token = result.token;
+          serverAccount = {
+            email: result.account.email,
+            name: result.account.name || serverAccount.name,
+            provider: (result.account.provider as typeof serverAccount.provider) || "email",
+            createdAt: result.account.createdAt ?? serverAccount.createdAt,
+          };
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "";
+          // A vault made before server accounts existed: register it now with
+          // the passphrase that just opened it. A wrong passphrase still fails.
+          if (!/No account found/i.test(message) || localAccount?.email !== cleanEmail) {
+            throw cause;
+          }
+          await unlockVault(passphrase);
+          const created = await registerAccount({
+            email: cleanEmail,
+            name: localAccount.name,
+            passphrase,
+            provider: localAccount.provider,
+          });
+          token = created.token;
+          serverAccount = {
+            email: created.account.email,
+            name: created.account.name || localAccount.name,
+            provider: (created.account.provider as typeof serverAccount.provider) || "email",
+            createdAt: created.account.createdAt ?? localAccount.createdAt,
+          };
+        }
+        // Open this browser's vault for this account, or make a fresh one for
+        // a sign-in on a new device. The server token is the real session.
+        try {
+          await unlockVault(passphrase);
+        } catch {
+          await createAccount({
+            email: cleanEmail,
+            name: serverAccount.name,
+            passphrase,
+            provider: serverAccount.provider,
+          });
+        }
+        setAccountToken(token);
+        createSession(serverAccount);
+        setPassphrase("");
+        setStep("api-key");
+        return;
+      }
+      await createAccount({ email: cleanEmail, name, passphrase });
+      try {
+        const created = await registerAccount({
+          email: cleanEmail,
+          name,
+          passphrase,
+          provider: "email",
+        });
+        setAccountToken(created.token);
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "";
+        if (!/already exists/i.test(message)) throw cause;
+        const signedIn = await loginAccount({ email: cleanEmail, passphrase });
+        setAccountToken(signedIn.token);
+      }
+      setPassphrase("");
+      setStep("api-key");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open the vault.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGuest = async () => {
+    setError(null);
+    try {
+      const result = await guestAccount();
+      setAccountToken(result.token);
+      createGuestSession();
+      navigate("/conversations", { replace: true });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start a guest session.");
+    }
+  };
+
+  const catalog = server?.providerCatalog ?? [];
+  const selected = catalog.find((entry) => entry.id === provider);
+
+  const saveKeyAndContinue = async () => {
+    setKeyBusy(true);
+    setKeyNote(null);
+    try {
+      const result = await addProviderKey({
+        provider,
+        apiKey,
+        model: model || undefined,
+        baseUrl: baseUrl || undefined,
+      });
+      setKeyNote(result.health.detail);
+      setKeyNoteOk(result.health.ok);
+      setApiKey("");
+      setModel("");
+      setBaseUrl("");
+      setServer(null);
+      setStep("mcp");
+    } catch (cause) {
+      setKeyNote(cause instanceof Error ? cause.message : "The key was not saved.");
+      setKeyNoteOk(false);
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const installAgent = async (key: string, config: Record<string, unknown>) => {
+    setMcpBusy(key);
+    setMcpNote(null);
+    try {
+      const response = await uploadMcpFile({ [key]: config });
+      const result = response.installed[0];
+      setMcpNote(
+        result?.ok
+          ? result.working
+            ? `${key} installed and answered with ${result.tools?.length ?? 0} tool(s).`
+            : `${key} was saved, but the handshake failed: ${result.error ?? "no answer"}.`
+          : `${key} was not installed: ${result?.error ?? "unknown error"}.`,
+      );
+      await loadServer();
+    } catch (cause) {
+      setMcpNote(cause instanceof Error ? cause.message : "The connector was not installed.");
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const installCustom = async () => {
+    const cleanName =
+      customName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_") || "custom_mcp";
+    if (!customCommand.trim() && !customUrl.trim()) {
+      setMcpNote("Write a command or a URL first.");
+      return;
+    }
+    let config: Record<string, unknown>;
+    if (customUrl.trim()) {
+      if (!/^https?:\/\//i.test(customUrl.trim())) {
+        setMcpNote("A URL must start with http:// or https://.");
+        return;
+      }
+      config = { transport: "http", url: customUrl.trim() };
+    } else {
+      const args = customArgs.trim() ? customArgs.trim().split(/\s+/) : [];
+      config = {
+        transport: "stdio",
+        command: customCommand.trim(),
+        ...(args.length ? { args } : {}),
+      };
+    }
+    await installAgent(cleanName, config);
+    setCustomName("");
+    setCustomCommand("");
+    setCustomArgs("");
+    setCustomUrl("");
+  };
+
+  const finish = () => navigate("/conversations", { replace: true });
+  const isSignIn = mode === "sign-in" || (returning && mode === "sign-up");
+
+  return (
+    <div className="ec-surface ec-grain relative flex min-h-dvh flex-col overflow-hidden lg:flex-row">
+      <title>Sign in · smartoai.agents</title>
+      <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+      <div className="ec-orb ec-orb-1 pointer-events-none absolute -left-40 top-10 h-96 w-96 rounded-full" aria-hidden="true" />
+      <div className="ec-orb ec-orb-2 pointer-events-none absolute bottom-0 right-1/3 h-80 w-80 rounded-full" aria-hidden="true" />
+
+      {/* Left: the pitch. Hidden on small screens to keep the form close. */}
+      <section className="relative z-10 hidden flex-1 flex-col justify-between border-r border-[color:var(--ec-line)] p-10 lg:flex xl:p-14">
+        <header className="flex items-center gap-3">
+          <BrandMark size={34} />
+          <span className="text-[15px] font-semibold tracking-tight">
+            {BRAND.name}
+          </span>
+          <span className="ec-chip ec-chip-acid ml-2">
+            <span className="ec-dot ec-dot-live" /> live
+          </span>
+        </header>
+
+        <div className="max-w-xl">
+          <div className="ec-reveal mb-7 flex items-end gap-3">
+            <Mascot size={186} />
+            <div className="ec-mascot-bubble mb-9 max-w-[196px] rounded-2xl border border-[color:var(--ec-line)] bg-[color:var(--ec-ink-2)] px-4 py-3">
+              <p className="ec-label !text-[color:var(--ec-acid)]">
+                {BRAND.mascotName} · always awake
+              </p>
+              <p className="mt-1 text-[12.5px] leading-snug text-[color:var(--ec-bone-dim)]">
+                “I keep your run going after you close the tab.”
+              </p>
+            </div>
+          </div>
+          <p className="ec-label ec-reveal">{BRAND.tagline}</p>
+          <h1 className="ec-display ec-reveal ec-reveal-2 mt-5 text-[clamp(2.6rem,5vw,4.4rem)]">
+            Your repo keeps
+            <br />
+            moving while
+            <br />
+            <span className="ec-gradient-text">you sleep.</span>
+          </h1>
+          <p className="ec-reveal ec-reveal-3 mt-6 max-w-md text-[15px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+            {BRAND.name} is an always-on coding agent. Give it a repository and
+            an outcome. It plans, writes, tests and reports — without asking
+            you to click approve on every step.
+          </p>
+
+          <dl className="ec-reveal ec-reveal-4 mt-10 grid gap-px overflow-hidden rounded-xl border border-[color:var(--ec-line)] bg-[color:var(--ec-line)]">
+            {PROOF_POINTS.map((point, index) => (
+              <div
+                key={point.label}
+                className="ec-proof-row flex items-start gap-5 bg-[color:var(--ec-ink-2)] px-5 py-4"
+                style={{ animationDelay: `${300 + index * 110}ms` }}
+              >
+                <span className="ec-mono mt-0.5 text-[11px] text-[color:var(--ec-bone-faint)]">
+                  0{index + 1}
+                </span>
+                <div>
+                  <dt className="text-sm font-semibold text-[color:var(--ec-bone)]">
+                    {point.title}
+                  </dt>
+                  <dd className="mt-1 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                    {point.body}
+                  </dd>
+                </div>
+              </div>
+            ))}
+          </dl>
+
+          <div className="ec-reveal ec-reveal-4 mt-8 rounded-xl border border-[color:var(--ec-line)] bg-black/25 px-4 py-3">
+            <p className="ec-label">What people rate it</p>
+            <RatingSummaryBlock className="mt-2" />
+          </div>
+
+          <FoundationCredit className="ec-reveal ec-reveal-4 mt-4" />
+        </div>
+
+        <footer className="ec-mono flex flex-wrap items-center gap-4 text-[11px] text-[color:var(--ec-bone-faint)]">
+          <span>Vault: AES-256-GCM</span>
+          <span aria-hidden="true">/</span>
+          <span>One private vault per account</span>
+        </footer>
+      </section>
+
+      {/* Right: the app entry point. */}
+      <section className="relative z-10 flex w-full flex-col justify-center px-4 py-8 sm:px-12 sm:py-12 lg:w-[560px] lg:px-12">
+        <div key={step} className="ec-reveal mx-auto w-full max-w-[400px]">
+          <div className="mb-8 flex items-center gap-3 lg:hidden">
+            <BrandMark size={30} />
+            <span className="text-[15px] font-semibold">{BRAND.name}</span>
+            <Mascot size={52} simple className="ml-auto" />
+          </div>
+
+          <StepDots step={step} />
+
+          {step === "account" ? (
+            <>
+              <p className="ec-label">Account</p>
+              <h2 className="mt-2 text-[26px] font-semibold tracking-tight">
+                {isSignIn ? "Welcome back" : "Start your first run"}
+              </h2>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                {isSignIn
+                  ? "Unlock your account to continue."
+                  : "Step 1 of 3. Next you add an API key, then optional MCP tools."}
+              </p>
+
+              <div className="mt-7 flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleGoogle}
+                  className="ec-button ec-button-block bg-[color:var(--ec-bone)] text-[color:var(--ec-ink)] hover:bg-white"
+                  data-testid="login-google"
+                >
+                  <GoogleGlyph />
+                  Continue with Google
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApple}
+                  className="ec-button ec-button-block bg-[color:var(--ec-ink-2)]"
+                  data-testid="login-apple"
+                >
+                  <AppleGlyph />
+                  Continue with Apple
+                </button>
+                {oauthSetup === "google" ? (
+                  <SetupNote>
+                    Google sign-in needs an OAuth client ID for this host. Set{" "}
+                    <code className="ec-mono text-[color:var(--ec-bone)]">
+                      VITE_GOOGLE_CLIENT_ID
+                    </code>{" "}
+                    and add <code className="ec-mono">{window.location.origin}/login</code>{" "}
+                    as an allowed redirect. Until then, use the email form below.
+                  </SetupNote>
+                ) : null}
+                {oauthSetup === "apple" ? (
+                  <SetupNote>
+                    Apple sign-in needs a Services ID plus a client secret signed by
+                    your server. Set{" "}
+                    <code className="ec-mono text-[color:var(--ec-bone)]">
+                      VITE_APPLE_CLIENT_ID
+                    </code>{" "}
+                    after that server piece exists. The email form works now.
+                  </SetupNote>
+                ) : null}
+              </div>
+
+              <div className="my-6 flex items-center gap-3">
+                <span className="ec-hairline flex-1" />
+                <span className="ec-mono text-[10px] uppercase tracking-[0.16em] text-[color:var(--ec-bone-faint)]">
+                  or with a passphrase
+                </span>
+                <span className="ec-hairline flex-1" />
+              </div>
+
+              <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+                {!isSignIn ? (
+                  <label className="flex flex-col gap-1.5">
+                    <span className="ec-label">Name</span>
+                    <input
+                      className="ec-input"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder="Ada Lovelace"
+                      autoComplete="name"
+                    />
+                  </label>
+                ) : null}
+                <label className="flex flex-col gap-1.5">
+                  <span className="ec-label">
+                    {isSignIn ? "Account email" : "Work email"}
+                  </span>
+                  <input
+                    className="ec-input"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(event) => {
+                      setEmail(event.target.value);
+                      setError(null);
+                    }}
+                    placeholder="you@company.com"
+                    autoComplete="email"
+                    data-testid="login-email"
+                  />
+                  <span className="text-[11px] leading-relaxed text-[color:var(--ec-bone-faint)]">
+                    We use this email as your account name. It is required.
+                  </span>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="ec-label">
+                    {isSignIn ? "Account passphrase" : "Create an account passphrase"}
+                  </span>
+                  <input
+                    className="ec-input"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={passphrase}
+                    onChange={(event) => setPassphrase(event.target.value)}
+                    placeholder="At least 8 characters"
+                    autoComplete={isSignIn ? "current-password" : "new-password"}
+                  />
+                </label>
+                <p className="-mt-1 text-[11px] leading-relaxed text-[color:var(--ec-bone-faint)]">
+                  The passphrase protects your account on this device. We never
+                  store it and cannot recover it.
+                </p>
+
+                {error ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 px-3 py-2 text-xs text-[#ffb4ae]"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+                {notice ? (
+                  <p className="rounded-lg border border-[color:var(--ec-line)] px-3 py-2 text-xs text-[color:var(--ec-bone-dim)]">
+                    {notice}
+                  </p>
+                ) : null}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="ec-button ec-button-primary ec-button-block ec-shine mt-1"
+                  data-testid="login-submit"
+                >
+                  {busy ? "Working…" : isSignIn ? "Unlock and continue" : "Create account"}
+                  <ArrowRight className="size-4" />
+                </button>
+              </form>
+
+              <div className="mt-4 flex items-center justify-between text-[12px]">
+                <button
+                  type="button"
+                  className="text-[color:var(--ec-bone-dim)] underline-offset-4 hover:text-[color:var(--ec-bone)] hover:underline"
+                  onClick={() => {
+                    setMode(isSignIn ? "sign-up" : "sign-in");
+                    setError(null);
+                  }}
+                >
+                  {isSignIn ? "Create a new account" : "I already have an account"}
+                </button>
+                <button
+                  type="button"
+                  className="ec-mono text-[11px] text-[color:var(--ec-bone-faint)] hover:text-[color:var(--ec-bone)]"
+                  onClick={() => void handleGuest()}
+                  data-testid="login-guest"
+                >
+                  Continue as guest →
+                </button>
+              </div>
+            </>
+          ) : null}
+
+          {step === "api-key" ? (
+            <>
+              <p className="ec-label">Step 2 of 3 · API key</p>
+              <h2 className="mt-2 text-[26px] font-semibold tracking-tight">
+                Add your model key
+              </h2>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                smartoai.agents uses a model provider to work. Pick any provider, paste
+                its key, and the server checks it before saving it sealed with
+                AES-256-GCM. You can add more later on the Providers page.
+              </p>
+
+              {serverError ? (
+                <p
+                  role="alert"
+                  className="mt-4 rounded-lg border border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 px-3 py-2 text-xs text-[#ffb4ae]"
+                >
+                  {serverError}
+                </p>
+              ) : null}
+
+              {server && server.providers.length > 0 ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-[color:var(--ec-line)] bg-black/30 px-3 py-2 text-xs text-[color:var(--ec-bone-dim)]">
+                  <ShieldCheck className="size-3.5 text-[color:var(--ec-ok)]" />
+                  <span className="flex-1">
+                    {server.providers.length} key{server.providers.length === 1 ? "" : "s"} already
+                    saved on your account. Other accounts cannot see them.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStep("mcp")}
+                    className="ec-button h-8 px-2.5 text-[11px]"
+                    data-testid="api-key-use-saved"
+                  >
+                    Use saved keys
+                  </button>
+                </div>
+              ) : null}
+
+              {server ? (
+                <div className="mt-5 flex flex-col gap-3">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="ec-label">Provider ({catalog.length} choices)</span>
+                    <select
+                      className="ec-input"
+                      value={provider}
+                      onChange={(event) => setProvider(event.target.value)}
+                      data-testid="signup-provider"
+                    >
+                      {catalog.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="ec-label mr-1">No key? Use a local server</span>
+                    {(server.localProviders ?? catalog.filter((entry) => entry.local)).map(
+                      (entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => {
+                            setProvider(entry.id);
+                            setBaseUrl("");
+                          }}
+                          data-testid={`signup-local-${entry.id}`}
+                          className={`ec-chip ${provider === entry.id ? "ec-chip-acid" : ""}`}
+                        >
+                          {entry.label.replace(" (localhost)", "")}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="ec-label">
+                      {provider === "github"
+                        ? "Personal access token"
+                        : selected?.local
+                          ? "API key (not needed for localhost)"
+                          : "API key"}
+                    </span>
+                    <input
+                      className="ec-input"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={apiKey}
+                      onChange={(event) => setApiKey(event.target.value)}
+                      placeholder={
+                        provider === "github"
+                          ? "ghp_… or github_pat_…"
+                          : selected?.local
+                            ? "Leave empty for a local server"
+                            : "sk-…"
+                      }
+                      data-testid="signup-api-key"
+                    />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="ec-label">Model (optional)</span>
+                      <input
+                        className="ec-input"
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        placeholder={selected?.model || "provider default"}
+                        spellCheck={false}
+                      />
+                    </label>
+                    {provider === "custom" || selected?.local ? (
+                      <label className="flex flex-col gap-1.5">
+                        <span className="ec-label">
+                          {selected?.local ? "Server URL" : "Base URL"}
+                        </span>
+                        <input
+                          className="ec-input"
+                          value={baseUrl}
+                          onChange={(event) => setBaseUrl(event.target.value)}
+                          placeholder={selected?.baseUrl || "https://your-host/v1"}
+                          spellCheck={false}
+                          data-testid="signup-base-url"
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+
+                  {selected?.local ? (
+                    <SetupNote>
+                      No API key needed. Run Ollama, LM Studio or llama.cpp on the
+                      machine that runs this server, then check it here. A server
+                      on your own laptop needs a public tunnel URL.
+                    </SetupNote>
+                  ) : null}
+
+                  {keyNote ? (
+                    <p
+                      role="alert"
+                      className={`ec-pop rounded-lg border px-3 py-2 text-xs ${
+                        keyNoteOk
+                          ? "border-[color:var(--ec-line)] bg-black/30 text-[color:var(--ec-bone-dim)]"
+                          : "border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 text-[#ffb4ae]"
+                      }`}
+                      data-testid="signup-key-note"
+                    >
+                      {keyNote}
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={() => void saveKeyAndContinue()}
+                    disabled={keyBusy || (apiKey.trim().length < 4 && !selected?.local)}
+                    className="ec-button ec-button-primary ec-button-block ec-shine mt-1"
+                    data-testid="signup-save-key"
+                  >
+                    {keyBusy ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <KeyRound className="size-4" />
+                    )}
+                    {selected?.local ? "Check and add local server" : "Check, save and continue"}
+                  </button>
+                  <div className="flex items-center justify-between text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => setStep("mcp")}
+                      className="ec-mono text-[11px] text-[color:var(--ec-bone-faint)] hover:text-[color:var(--ec-bone)]"
+                      data-testid="signup-skip-key"
+                    >
+                      I'll add a key later →
+                    </button>
+                    <Link
+                      to="/providers"
+                      className="text-[color:var(--ec-bone-dim)] underline-offset-4 hover:text-[color:var(--ec-bone)] hover:underline"
+                    >
+                      Why is a key needed?
+                    </Link>
+                  </div>
+                </div>
+              ) : !serverError ? (
+                <p className="mt-6 flex items-center gap-2 text-sm text-[color:var(--ec-bone-faint)]">
+                  <Loader2 className="size-4 animate-spin" /> Reading providers…
+                </p>
+              ) : null}
+            </>
+          ) : null}
+
+          {step === "mcp" ? (
+            <>
+              <p className="ec-label">Step 3 of 3 · Optional</p>
+              <h2 className="mt-2 text-[26px] font-semibold tracking-tight">
+                Add MCP tools
+              </h2>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                Optional. MCP tools give the agent more to work with: your apps,
+                or another coding agent such as Claude Code or Codex. Each add
+                runs a real handshake. You can skip now and do it later on the
+                MCP &amp; Skills page.
+              </p>
+
+              {keyNote ? (
+                <p
+                  className={`mt-4 rounded-lg border px-3 py-2 text-[12px] ${
+                    keyNoteOk
+                      ? "border-[color:var(--ec-ok)]/30 bg-[color:var(--ec-ok)]/5 text-[color:var(--ec-bone-dim)]"
+                      : "border-[color:var(--ec-warn)]/30 bg-[color:var(--ec-warn)]/5 text-[color:var(--ec-bone-dim)]"
+                  }`}
+                >
+                  {keyNoteOk ? <CheckCircle2 className="mr-1.5 inline size-3.5 text-[color:var(--ec-ok)]" /> : <CircleAlert className="mr-1.5 inline size-3.5 text-[color:var(--ec-warn)]" />}
+                  {keyNote}
+                </p>
+              ) : null}
+
+              <div className="mt-5 flex flex-col gap-2">
+                {(server?.aiAgentConnectors ?? []).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex items-center gap-2 rounded-lg border border-[color:var(--ec-line)] bg-black/25 px-3 py-2"
+                  >
+                    <Bot className="size-3.5 shrink-0 text-[color:var(--ec-acid)]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12.5px] font-medium">{entry.label}</p>
+                      <p className="ec-mono truncate text-[10px] text-[color:var(--ec-bone-faint)]">
+                        needs {entry.binary} on the server
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void installAgent(entry.key, entry.server)}
+                      disabled={mcpBusy !== null}
+                      className="ec-button h-8 px-2.5 text-[11px]"
+                      data-testid={`signup-mcp-${entry.id}`}
+                    >
+                      {mcpBusy === entry.key ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <Plug className="size-3" />
+                      )}
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-5 rounded-lg border border-[color:var(--ec-line)] bg-black/25 p-3">
+                <p className="ec-label">Custom connector</p>
+                <div className="mt-2 flex flex-col gap-2">
+                  <input
+                    className="ec-input h-9 text-[12.5px]"
+                    value={customName}
+                    onChange={(event) => setCustomName(event.target.value)}
+                    placeholder="Name, for example github"
+                    spellCheck={false}
+                  />
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      className="ec-input ec-mono h-9 text-[12px]"
+                      value={customCommand}
+                      onChange={(event) => setCustomCommand(event.target.value)}
+                      placeholder="Command: npx"
+                      spellCheck={false}
+                    />
+                    <input
+                      className="ec-input ec-mono h-9 text-[12px]"
+                      value={customArgs}
+                      onChange={(event) => setCustomArgs(event.target.value)}
+                      placeholder="Args: -y some-mcp"
+                      spellCheck={false}
+                    />
+                  </div>
+                  <input
+                    className="ec-input ec-mono h-9 text-[12px]"
+                    value={customUrl}
+                    onChange={(event) => setCustomUrl(event.target.value)}
+                    placeholder="…or a URL: https://host/mcp"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void installCustom()}
+                    disabled={mcpBusy !== null}
+                    className="ec-button h-8 self-start px-2.5 text-[11px]"
+                    data-testid="signup-custom-mcp"
+                  >
+                    {mcpBusy && !server?.aiAgentConnectors?.some((item) => item.key === mcpBusy) ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <Plug className="size-3" />
+                    )}
+                    Add custom connector
+                  </button>
+                </div>
+              </div>
+
+              {mcpNote ? (
+                <p
+                  className="ec-pop mt-3 rounded-lg border border-[color:var(--ec-line)] bg-black/30 px-3 py-2 text-[12px] text-[color:var(--ec-bone-dim)]"
+                  data-testid="signup-mcp-note"
+                >
+                  {mcpNote}
+                </p>
+              ) : null}
+
+              <div className="mt-6 flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={finish}
+                  className="ec-button ec-button-primary ec-button-block ec-shine"
+                  data-testid="signup-finish"
+                >
+                  Start using smartoai.agents
+                  <ArrowRight className="size-4" />
+                </button>
+                <p className="text-center text-[11px] text-[color:var(--ec-bone-faint)]">
+                  More connectors, plugins and skills live on the combined{" "}
+                  <span className="text-[color:var(--ec-bone-dim)]">MCP &amp; Skills</span> page.
+                </p>
+              </div>
+            </>
+          ) : null}
+
+          <Links />
+        </div>
+      </section>
+
+      <div className="ec-scroll-line pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] bg-[color:var(--ec-acid)]/70" />
+    </div>
+  );
+}
+
+function Links() {
+  return (
+    <div className="ec-mono mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[color:var(--ec-line)] pt-4 text-[10.5px] uppercase tracking-[0.12em] text-[color:var(--ec-bone-faint)]">
+      <Link to="/system-check" className="hover:text-[color:var(--ec-bone)]">
+        System check
+      </Link>
+      <Link to="/integrations" className="hover:text-[color:var(--ec-bone)]">
+        Integrations
+      </Link>
+      <span>{BRAND.supportEmail}</span>
+    </div>
+  );
+}

@@ -1,7 +1,5 @@
-import { useTranslation } from "react-i18next";
-import OpenHandsLogo from "#/assets/branding/openhands-logo.svg?react";
+import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { NavigationLink } from "#/components/shared/navigation-link";
-import { I18nKey } from "#/i18n/declaration";
 import { cn } from "#/utils/utils";
 
 const DEFAULT_LOGO_WIDTH = 46;
@@ -15,30 +13,26 @@ export type OpenHandsLogoButtonProps = {
   logoHeight?: number;
 };
 
+/**
+ * The sidebar brand link. It renders the smartoai.agents mark and goes home.
+ * The component keeps its historical name so library consumers and tests
+ * keep working.
+ */
 export function OpenHandsLogoButton({
   className,
   logoClassName,
   logoWidth = DEFAULT_LOGO_WIDTH,
   logoHeight = DEFAULT_LOGO_HEIGHT,
 }: OpenHandsLogoButtonProps = {}) {
-  const { t } = useTranslation("openhands");
-
-  const ariaLabel = t(I18nKey.BRANDING$OPENHANDS_LOGO);
+  const size = Math.max(18, Math.min(logoWidth, logoHeight));
 
   return (
     <NavigationLink
       to="/conversations"
-      aria-label={ariaLabel}
+      aria-label="smartoai.agents home"
       className={cn(className)}
     >
-      <OpenHandsLogo
-        width={logoWidth}
-        height={logoHeight}
-        className={cn(
-          "shrink-0 text-contrast [&_path[fill=white]]:fill-current",
-          logoClassName,
-        )}
-      />
+      <BrandMark size={size} className={cn("shrink-0", logoClassName)} />
     </NavigationLink>
   );
 }

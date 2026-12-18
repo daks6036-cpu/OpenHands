@@ -1,10 +1,19 @@
-const MAX_FILE_SIZE = 3 * 1024 * 1024; // 3MB maximum file size
-const MAX_TOTAL_SIZE = 3 * 1024 * 1024; // 3MB maximum total size for all files combined
+const GIGABYTE = 1024 * 1024 * 1024;
+// smartoai.agents raises the attachment budget to 5 GB per file and 5 GB in total.
+// Files are staged, never read into page memory, so a large archive does not
+// freeze the tab.
+const MAX_FILE_SIZE = 5 * GIGABYTE;
+const MAX_TOTAL_SIZE = 5 * GIGABYTE;
+export const ATTACHMENT_LIMIT_LABEL = "5GB";
 
 export interface FileValidationResult {
   isValid: boolean;
   errorMessage?: string;
   oversizedFiles?: string[];
+}
+
+function formatGigabytes(bytes: number): string {
+  return `${(bytes / GIGABYTE).toFixed(2)}GB`;
 }
 
 /**
@@ -19,7 +28,7 @@ export function validateIndividualFileSizes(
     const fileNames = oversizedFiles.map((f) => f.name);
     return {
       isValid: false,
-      errorMessage: `Files exceeding 3MB are not allowed: ${fileNames.join(", ")}`,
+      errorMessage: `Files exceeding ${ATTACHMENT_LIMIT_LABEL} are not allowed: ${fileNames.join(", ")}`,
       oversizedFiles: fileNames,
     };
   }
@@ -42,10 +51,9 @@ export function validateTotalFileSize(
   const totalSize = currentTotalSize + newFilesSize;
 
   if (totalSize > MAX_TOTAL_SIZE) {
-    const totalSizeMB = (totalSize / (1024 * 1024)).toFixed(1);
     return {
       isValid: false,
-      errorMessage: `Total file size would be ${totalSizeMB}MB, exceeding the 3MB limit. Please select fewer or smaller files.`,
+      errorMessage: `Total file size would be ${formatGigabytes(totalSize)}, exceeding the ${ATTACHMENT_LIMIT_LABEL} limit. Please select fewer or smaller files.`,
     };
   }
 

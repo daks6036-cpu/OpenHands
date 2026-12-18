@@ -57,6 +57,20 @@ export default function SkillsPluginsScreen() {
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
   const [showAddModal, setShowAddModal] = React.useState(false);
 
+  // /plugins?add=1 arrives from the home shortcuts: open "Add plugin" at
+  // once, then drop the flag so a reload does not reopen it.
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("add") !== "1") return;
+    setShowAddModal(true);
+    url.searchParams.delete("add");
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+  }, []);
+
   const plugins = React.useMemo(
     () => buildPluginsViewModel(marketplace, installed, local),
     [marketplace, installed, local],

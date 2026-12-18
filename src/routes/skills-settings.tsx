@@ -67,6 +67,16 @@ function SkillsSettingsScreen() {
     null,
   );
   const [showAddSkillModal, setShowAddSkillModal] = React.useState(false);
+
+  // /skills?add=1 arrives from the home shortcuts: open "Add skill" at once,
+  // then drop the flag so a reload does not reopen it.
+  React.useEffect(() => {
+    if (searchParams.get("add") !== "1") return;
+    setShowAddSkillModal(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete("add");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [isFiltersModalOpen, setIsFiltersModalOpen] = React.useState(false);
 
   const isLoading = settingsLoading || skillsLoading || !settings;

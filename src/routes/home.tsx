@@ -1,6 +1,7 @@
 import { PrefetchPageLinks, useLocation } from "react-router";
 import { FeedbackButton } from "#/components/features/feedback/feedback-button";
 import { HomeChatLauncher } from "#/components/features/home/home-chat-launcher";
+import { HomeCommandCenter } from "#/components/features/home/home-command-center";
 import { LlmNotConfiguredBanner } from "#/components/features/home/llm-not-configured-banner";
 import {
   isOnboardingPreviewActive,
@@ -26,6 +27,8 @@ function HomeScreen() {
       </div>
 
       <HomeChatLauncher />
+
+      <HomeCommandCenter />
 
       {!isPreview ? <OnboardingHost /> : null}
     </div>

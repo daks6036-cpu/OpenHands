@@ -6,9 +6,17 @@ import {
 } from "@react-router/dev/routes";
 
 export default [
+  // Full-screen surface: no sidebar, no app chrome.
+  route("login", "routes/login.tsx"),
   layout("routes/root-layout.tsx", [
     index("routes/index-home.tsx"),
     route("conversations", "routes/home.tsx"),
+    route("import", "routes/import-repository.tsx"),
+    route("integrations", "routes/integrations.tsx"),
+    route("providers", "routes/providers.tsx"),
+    route("library", "routes/library.tsx"),
+    route("agents", "routes/agent-swarm.tsx"),
+    route("system-check", "routes/health-check.tsx"),
     route(
       "conversations/:conversationId/panel",
       "routes/conversation-panel.tsx",

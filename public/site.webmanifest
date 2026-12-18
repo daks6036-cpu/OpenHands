@@ -1,10 +1,10 @@
 {
-    "name": "OpenHands",
-    "short_name": "OpenHands",
-    "description": "OpenHands AI-powered development workspace.",
+    "name": "smartoai.agents",
+    "short_name": "smartoai.agents",
+    "description": "smartoai.agents — the always-on coding agent. It ships work while you sleep.",
     "start_url": "./",
     "scope": "./",
-    "categories": ["productivity"],
+    "categories": ["productivity", "developer"],
     "icons": [
         {
             "src": "android-chrome-192x192.png",
@@ -17,7 +17,7 @@
             "type": "image/png"
         }
     ],
-    "theme_color": "#181818",
-    "background_color": "#181818",
+    "theme_color": "#0a0b0a",
+    "background_color": "#0a0b0a",
     "display": "standalone"
 }

@@ -327,7 +327,7 @@ export const links: LinksFunction = () => [
 ];
 
 export const meta: MetaFunction = () => [
-  { title: "OpenHands" },
+  { title: "smartoai.agents" },
   { name: "description", content: "Let's Start Building!" },
 ];
 

@@ -1,9 +1,15 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Activity,
+  Boxes,
   ChevronLeft,
   ChevronRight,
   Factory,
+  GitBranch,
+  KeyRound,
+  Layers,
+  Plug,
   Plus,
   Server,
   Settings,
@@ -17,10 +23,7 @@ import {
   getInterfaceCopy,
   hasAutomationInterface,
 } from "#/manifests/automation-interface";
-import {
-  CUSTOMIZE_PATH,
-  usePinnedHomeRoute,
-} from "#/hooks/use-pinned-home-route";
+import { usePinnedHomeRoute } from "#/hooks/use-pinned-home-route";
 import { SidebarCollapsedIconSlot } from "./sidebar-collapsed-icon-slot";
 import { SidebarNavLink } from "./sidebar-nav-link";
 import { I18nKey } from "#/i18n/declaration";
@@ -165,6 +168,11 @@ export function SidebarRailBody({
               logoClassName="max-w-none"
               className={cn(SIDEBAR_ICON_SLOT_CLASS, "overflow-visible")}
             />
+            {!collapsed ? (
+              <span className="ml-2 shrink-0 text-[13px] font-semibold tracking-tight text-contrast">
+                smartoai.agents
+              </span>
+            ) : null}
           </div>
           {collapsed && showCollapseToggle ? (
             <button
@@ -241,42 +249,41 @@ export function SidebarRailBody({
               icon={<Plus width={ICON_SIZE} height={ICON_SIZE} />}
             />
             <SidebarNavLink
-              to={CUSTOMIZE_PATH}
-              label={t(I18nKey.NAV$CUSTOMIZE)}
-              testId="sidebar-skills-link"
+              to="/import"
+              label="Import repo"
+              testId="sidebar-import-link"
+              collapsed={collapsed}
+              icon={<GitBranch width={ICON_SIZE} height={ICON_SIZE} />}
+            />
+            <SidebarNavLink
+              to="/integrations"
+              label="Integrations"
+              testId="sidebar-integrations-link"
+              collapsed={collapsed}
+              icon={<Boxes width={ICON_SIZE} height={ICON_SIZE} />}
+            />
+            <SidebarNavLink
+              to="/agents"
+              label="Agent swarm"
+              testId="sidebar-agents-link"
+              collapsed={collapsed}
+              icon={<Layers width={ICON_SIZE} height={ICON_SIZE} />}
+            />
+            <SidebarNavLink
+              to="/providers"
+              label="Providers"
+              testId="sidebar-providers-link"
+              collapsed={collapsed}
+              icon={<KeyRound width={ICON_SIZE} height={ICON_SIZE} />}
+            />
+            {/* One page for MCP connectors, plugins and skills, each in its own section. */}
+            <SidebarNavLink
+              to="/library"
+              label="MCP & Skills"
+              testId="sidebar-library-link"
               collapsed={collapsed}
               forceActive={isExtensionsActive}
-              pinAction={buildPinAction(
-                CUSTOMIZE_PATH,
-                "sidebar-pin-home-toggle-customize",
-              )}
-              icon={
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width={ICON_SIZE}
-                  height={ICON_SIZE}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z" />
-                  <path d="m7 16.5-4.74-2.85" />
-                  <path d="m7 16.5 5-3" />
-                  <path d="M7 16.5v5.17" />
-                  <path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z" />
-                  <path d="m17 16.5-5-3" />
-                  <path d="m17 16.5 4.74-2.85" />
-                  <path d="m17 16.5v5.17" />
-                  <path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z" />
-                  <path d="M12 8 7.26 5.15" />
-                  <path d="m12 8 4.74-2.85" />
-                  <path d="M12 13.5V8" />
-                </svg>
-              }
+              icon={<Plug width={ICON_SIZE} height={ICON_SIZE} />}
             />
             {/* The interface manifest owns this entry's label, so an absent
               manifest leaves the rail without it rather than with host copy. */}
@@ -318,6 +325,13 @@ export function SidebarRailBody({
                 icon={<Factory width={ICON_SIZE} height={ICON_SIZE} />}
               />
             )}
+            <SidebarNavLink
+              to="/system-check"
+              label="System check"
+              testId="sidebar-health-link"
+              collapsed={collapsed}
+              icon={<Activity width={ICON_SIZE} height={ICON_SIZE} />}
+            />
             {canvasExtensionPages.map((page) => (
               <SidebarNavLink
                 key={`${page.extension.name}:${page.contribution.id}`}

@@ -34,6 +34,8 @@ import { CloudOrganizationBoundary } from "#/components/features/backends/cloud-
 import { useAppTitle } from "#/hooks/use-app-title";
 import { ReactRouterNavigationProvider } from "./react-router-navigation-provider";
 import { OnboardingHost } from "#/components/features/onboarding";
+import { RatingPrompt } from "#/components/features/home/rating-prompt";
+import { MobileTabBar } from "#/components/shared/brand/mobile-tab-bar";
 import { isOnboardingPreviewActive } from "#/components/features/onboarding/onboarding-preview";
 import { CanvasExtensionsRuntimeProvider } from "#/components/features/canvas-extensions/canvas-extensions-runtime";
 import { isMacDesktopShell } from "#/utils/desktop-shell";
@@ -209,6 +211,7 @@ function MainAppContent() {
             <DocumentTitle />
             <TitleBarDragRegion />
             <Sidebar />
+            <RatingPrompt />
 
             <MobileNavBackgroundContent>
               {!hideMobileSidebarMenuBar ? <SidebarMobileMenuBar /> : null}
@@ -237,6 +240,7 @@ function MainAppContent() {
                 <Outlet />
               </div>
             </MobileNavBackgroundContent>
+            {!isConversationRoute ? <MobileTabBar /> : null}
           </div>
           <React.Suspense fallback={null}>
             <EnvironmentSwitchOverlay />

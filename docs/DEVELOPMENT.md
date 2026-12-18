@@ -241,12 +241,23 @@ client, then Canvas consumption of the client type. See the
 
 ## Alternative development workflows
 
-### Multiple local backends (shared persistence)
+### Multiple local backends (never share a SQLite state dir)
 
-To run a second standalone agent-server alongside `npm run dev` while sharing
-its conversation history and encrypted secrets, you can use the
-`npm run dev:extra-backend` helper. It launches an extra server on `:18002` that
-reuses the bundled instance's state dir.
+> [!WARNING]
+> Do not point two servers that are both running at the same SQLite state
+> directory. The conversation store, the secret store and `automations.db` are
+> SQLite files, and SQLite allows only one writer. Two live servers on one
+> state dir can corrupt a database, fail writes with `database is locked`, or
+> run duplicate schedulers. That advice was unsafe and is now withdrawn.
+
+To run a second standalone agent-server alongside `npm run dev`, use
+`npm run dev:extra-backend`. It listens on `:18002`. Copy only the files you
+need (for example settings or a repository) or give the second server its own
+state directory (`OH_CANVAS_SAFE_STATE_DIR`) and its own session key. For a
+multi-server or multi-replica deployment, use a real server database (for
+example PostgreSQL via `config.automationDbUrl`) and a shared secret store.
+Never use a shared SQLite file for that, and keep the SQLite Helm chart at one
+replica.
 
 ### Frontend against an existing backend
 

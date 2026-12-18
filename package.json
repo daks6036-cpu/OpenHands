@@ -88,6 +88,8 @@
     "build": "npm run build:app",
     "build:mock": "npm run make-i18n && cross-env VITE_MOCK_API=true react-router build",
     "start": "npx sirv-cli build/ --single",
+    "serve:preview": "node scripts/serve-static-preview.mjs --dir build --port 3000",
+    "serve:real": "node scripts/serve-preview-stack.mjs --port 3000",
     "test": "npm run make-i18n && vitest run",
     "test:e2e": "playwright test --pass-with-no-tests",
     "test:e2e:live": "node --env-file-if-exists=.env tests/e2e/live/scripts/run-live-e2e.mjs",
