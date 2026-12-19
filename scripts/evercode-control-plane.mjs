@@ -45,6 +45,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const STATE_VERSION = 1;
 /** Hard cap on real agent runs in one swarm. Each worker is a full run. */
@@ -73,7 +74,6 @@ const MAX_ACTIVE_SWARMS = 2;
 const MAX_ACTIVE_LOOPS = 3;
 const MAX_LOOP_RUNS_PER_DAY = 200;
 const MAX_LOOP_FAILURES = 5;
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_SKILL_BYTES = 512 * 1024;
 const MIN_AGE_YEARS = 13;
 const SECURITY_HEADERS = {
@@ -320,8 +320,9 @@ export const AI_AGENT_CONNECTORS = [
 const STATE_DIR = process.env.EVERCODE_STATE_DIR
   ? resolve(process.env.EVERCODE_STATE_DIR)
   : join(homedir(), ".evercode");
-const STATE_FILE = join(STATE_DIR, "state.json");
-const ACCOUNTS_FILE = join(STATE_DIR, "accounts.json");
+const DB_FILE = join(STATE_DIR, "evercode.db");
+const LEGACY_STATE_FILE = join(STATE_DIR, "state.json");
+const LEGACY_ACCOUNTS_FILE = join(STATE_DIR, "accounts.json");
 const ACCOUNTS_DIR = join(STATE_DIR, "accounts");
 const ROOT_ACCOUNT = "__root__";
 const MASTER_KEY_FILE = join(STATE_DIR, "master.key");
@@ -338,7 +339,6 @@ const SKILL_LOAD_DIRS = [
   ),
 ];
 const REPO_DIR = join(STATE_DIR, "repos");
-const ACTIVITY_FILE = join(STATE_DIR, "activity.jsonl");
 
 const text = (value) => (typeof value === "string" ? value.trim() : "");
 const mask = (value) =>
@@ -361,12 +361,6 @@ function currentAccount() {
 
 function isRootAccount(accountId = currentAccount()) {
   return accountId === ROOT_ACCOUNT;
-}
-
-function accountStateFile(accountId = currentAccount()) {
-  return isRootAccount(accountId)
-    ? STATE_FILE
-    : join(ACCOUNTS_DIR, `${accountId}.json`);
 }
 
 function repoRoot() {
@@ -405,8 +399,13 @@ async function loadMasterKey() {
   if (masterKey) return masterKey;
   ensureDir(STATE_DIR);
   if (existsSync(MASTER_KEY_FILE)) {
-    masterKey = Buffer.from((await readFile(MASTER_KEY_FILE, "utf8")).trim(), "base64");
-    if (masterKey.length !== 32) throw new Error("The local master key is damaged.");
+    masterKey = Buffer.from(
+      (await readFile(MASTER_KEY_FILE, "utf8")).trim(),
+      "base64",
+    );
+    if (masterKey.length !== 32)
+      throw new Error("The local master key is damaged.");
+    await chmod(MASTER_KEY_FILE, 0o600).catch(() => undefined);
     return masterKey;
   }
   const key = randomBytes(32);
@@ -432,7 +431,11 @@ async function open(sealed) {
   const key = accountScopedKey(await loadMasterKey());
   const [iv, tag, body] = String(sealed).split(".");
   if (!iv || !tag || !body) throw new Error("Stored secret is damaged.");
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64"));
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(iv, "base64"),
+  );
   decipher.setAuthTag(Buffer.from(tag, "base64"));
   return Buffer.concat([
     decipher.update(Buffer.from(body, "base64")),
@@ -460,20 +463,260 @@ function emptyState() {
 async function recordAlert(entry) {
   const state = await loadState();
   if (entry.kind === "keyLeak" && state.alerts?.keyLeakAlerts === false) return;
-  if (entry.kind === "keyLimit" && state.alerts?.keyLimitAlerts === false) return;
-  await appendActivity({ ...entry, kind: "alert", alertKind: entry.kind, status: "warning" });
+  if (entry.kind === "keyLimit" && state.alerts?.keyLimitAlerts === false)
+    return;
+  await appendActivity({
+    ...entry,
+    kind: "alert",
+    alertKind: entry.kind,
+    status: "warning",
+  });
+}
+
+/** Seal a whole account record or account state, bound to its account id. */
+async function sealBlob(plain, accountId) {
+  const key = accountScopedKey(await loadMasterKey(), accountId);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(`evercode-blob-v1:${accountId}`, "utf8"));
+  const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const parts = [
+    iv.toString("base64"),
+    cipher.getAuthTag().toString("base64"),
+    body.toString("base64"),
+  ];
+  return `v1:${parts.join(".")}`;
+}
+
+async function openBlob(sealed, accountId) {
+  const value = String(sealed);
+  if (!value.startsWith("v1:"))
+    throw new Error("Stored secret has an unknown format.");
+  const key = accountScopedKey(await loadMasterKey(), accountId);
+  const [iv, tag, body] = value.slice(3).split(".");
+  if (!iv || !tag || !body) throw new Error("Stored secret is damaged.");
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(iv, "base64"),
+  );
+  decipher.setAAD(Buffer.from(`evercode-blob-v1:${accountId}`, "utf8"));
+  decipher.setAuthTag(Buffer.from(tag, "base64"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(body, "base64")),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
+/* ------------------------------------------------------------------ */
+/* Storage: one SQLite database for accounts, sessions and account    */
+/* data. Every row is sealed with AES-256-GCM under a key derived from */
+/* the local master key and the account id. The database alone shows   */
+/* no emails, no keys and no user data.                                 */
+/* ------------------------------------------------------------------ */
+
+let dbHandle = null;
+let dbInitPromise = null;
+
+async function lockFileMode(file) {
+  await chmod(file, 0o600).catch(() => undefined);
+}
+
+async function openDb() {
+  if (dbHandle) return dbHandle;
+  if (!dbInitPromise) {
+    dbInitPromise = initDb().catch((cause) => {
+      dbInitPromise = null;
+      throw cause;
+    });
+  }
+  return await dbInitPromise;
+}
+
+async function initDb() {
+  ensureDir(STATE_DIR);
+  await chmod(STATE_DIR, 0o700).catch(() => undefined);
+  await loadMasterKey();
+  const db = new DatabaseSync(DB_FILE);
+  try {
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA foreign_keys = ON");
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        email_hash TEXT NOT NULL UNIQUE,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id);
+      CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+      CREATE TABLE IF NOT EXISTS account_state (
+        account_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  } catch (cause) {
+    db.close();
+    throw cause;
+  }
+  await lockFileMode(DB_FILE);
+  await lockFileMode(`${DB_FILE}-wal`);
+  await lockFileMode(`${DB_FILE}-shm`);
+  try {
+    await migrateLegacyFiles(db);
+  } catch (cause) {
+    console.error(`[evercode] database migration failed: ${cause.message}`);
+  }
+  dbHandle = db;
+  return db;
+}
+
+async function emailHashFor(email) {
+  const key = await loadMasterKey();
+  return createHmac("sha256", key)
+    .update(`evercode-email:${String(email).toLowerCase()}`)
+    .digest("hex");
+}
+
+/** Bring accounts.json and per-account state files into the database once. */
+async function migrateLegacyFiles(db) {
+  const done = db
+    .prepare("SELECT value FROM meta WHERE key = 'legacy_migrated'")
+    .get();
+  if (done) return;
+  let failed = false;
+
+  if (existsSync(LEGACY_ACCOUNTS_FILE)) {
+    try {
+      const raw = JSON.parse(await readFile(LEGACY_ACCOUNTS_FILE, "utf8"));
+      const insertAccountRow = db.prepare(
+        "INSERT OR IGNORE INTO accounts (id, email_hash, data, created_at) VALUES (?, ?, ?, ?)",
+      );
+      for (const account of raw.accounts ?? []) {
+        if (!account?.id || !account?.email) continue;
+        const sealed = await sealBlob(JSON.stringify(account), account.id);
+        insertAccountRow.run(
+          account.id,
+          await emailHashFor(account.email),
+          sealed,
+          account.createdAt ?? new Date().toISOString(),
+        );
+      }
+      db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+      const insertSessionRow = db.prepare(
+        "INSERT OR IGNORE INTO sessions (token_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      );
+      for (const session of raw.sessions ?? []) {
+        const expires = new Date(session?.expiresAt ?? 0).getTime();
+        if (!session?.tokenHash || !session?.accountId) continue;
+        if (!Number.isFinite(expires) || expires <= Date.now()) continue;
+        insertSessionRow.run(
+          session.tokenHash,
+          session.accountId,
+          expires,
+          Date.now(),
+        );
+      }
+      await lockFileMode(LEGACY_ACCOUNTS_FILE);
+      await rename(
+        LEGACY_ACCOUNTS_FILE,
+        `${LEGACY_ACCOUNTS_FILE}.migrated`,
+      ).catch(() => undefined);
+    } catch (cause) {
+      failed = true;
+      console.error(
+        `[evercode] could not migrate accounts.json: ${cause.message}`,
+      );
+    }
+  }
+
+  const migrateStateFile = async (accountId, file) => {
+    if (!existsSync(file)) return;
+    try {
+      const existing = db
+        .prepare("SELECT 1 AS found FROM account_state WHERE account_id = ?")
+        .get(accountId);
+      if (!existing) {
+        const rawText = await readFile(file, "utf8");
+        const raw = JSON.parse(rawText);
+        const sealed = await sealBlob(JSON.stringify(raw), accountId);
+        const check = await openBlob(sealed, accountId);
+        if (check !== JSON.stringify(raw)) throw new Error("round trip failed");
+        db.prepare(
+          "INSERT OR IGNORE INTO account_state (account_id, data, updated_at) VALUES (?, ?, ?)",
+        ).run(accountId, sealed, Date.now());
+      }
+      await lockFileMode(file);
+      await rename(file, `${file}.migrated`).catch(() => undefined);
+    } catch (cause) {
+      failed = true;
+      console.error(`[evercode] could not migrate ${file}: ${cause.message}`);
+    }
+  };
+  await migrateStateFile(ROOT_ACCOUNT, LEGACY_STATE_FILE);
+  try {
+    const files = await readdir(ACCOUNTS_DIR);
+    for (const file of files) {
+      if (!file.endsWith(".json")) continue;
+      await migrateStateFile(file.slice(0, -5), join(ACCOUNTS_DIR, file));
+    }
+  } catch {
+    // No legacy account folder.
+  }
+
+  if (!failed) {
+    db.prepare(
+      "INSERT INTO meta (key, value) VALUES ('legacy_migrated', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(new Date().toISOString());
+  }
+}
+
+async function readStoredState(accountId) {
+  const db = await openDb();
+  const row = db
+    .prepare("SELECT data FROM account_state WHERE account_id = ?")
+    .get(accountId);
+  if (!row) return null;
+  try {
+    return JSON.parse(await openBlob(row.data, accountId));
+  } catch {
+    return null;
+  }
 }
 
 async function loadState() {
   const accountId = currentAccount();
   if (stateCache.has(accountId)) return stateCache.get(accountId);
-  ensureDir(STATE_DIR);
-  if (!isRootAccount(accountId)) ensureDir(ACCOUNTS_DIR);
+  const db = await openDb();
+  const row = db
+    .prepare("SELECT data FROM account_state WHERE account_id = ?")
+    .get(accountId);
   let state;
-  try {
-    const raw = JSON.parse(await readFile(accountStateFile(accountId), "utf8"));
+  if (row) {
+    // A row that exists must open. Never replace real data with an empty state.
+    let raw;
+    try {
+      raw = JSON.parse(await openBlob(row.data, accountId));
+    } catch (cause) {
+      throw new Error(
+        `The stored data for this account cannot be read: ${cause.message}`,
+      );
+    }
     state = { ...emptyState(), ...raw, version: STATE_VERSION };
-  } catch {
+  } else {
     state = emptyState();
   }
   stateCache.set(accountId, state);
@@ -483,14 +726,11 @@ async function loadState() {
 async function saveState(state) {
   const accountId = currentAccount();
   stateCache.set(accountId, state);
-  const file = accountStateFile(accountId);
-  if (!isRootAccount(accountId)) ensureDir(ACCOUNTS_DIR);
-  // Write then rename, so a crash cannot leave a half-written vault behind.
-  const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, file);
-  await chmod(file, 0o600);
+  const db = await openDb();
+  const sealed = await sealBlob(JSON.stringify(state), accountId);
+  db.prepare(
+    "INSERT INTO account_state (account_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+  ).run(accountId, sealed, Date.now());
 }
 
 /* ------------------------------------------------------------------ */
@@ -505,35 +745,98 @@ function hashToken(token) {
   return createHash("sha256").update(String(token)).digest("hex");
 }
 
-async function loadAccounts() {
-  ensureDir(STATE_DIR);
+async function getAccountById(id) {
+  const db = await openDb();
+  const row = db.prepare("SELECT data FROM accounts WHERE id = ?").get(id);
+  if (!row) return null;
+  return JSON.parse(await openBlob(row.data, id));
+}
+
+async function getAccountByEmail(email) {
+  const db = await openDb();
+  const row = db
+    .prepare("SELECT id, data FROM accounts WHERE email_hash = ?")
+    .get(await emailHashFor(email));
+  if (!row) return null;
+  return JSON.parse(await openBlob(row.data, row.id));
+}
+
+async function insertAccount(account) {
+  const db = await openDb();
+  const sealed = await sealBlob(JSON.stringify(account), account.id);
   try {
-    const raw = JSON.parse(await readFile(ACCOUNTS_FILE, "utf8"));
-    return { accounts: raw.accounts ?? [], sessions: raw.sessions ?? [] };
-  } catch {
-    return { accounts: [], sessions: [] };
+    db.prepare(
+      "INSERT INTO accounts (id, email_hash, data, created_at) VALUES (?, ?, ?, ?)",
+    ).run(
+      account.id,
+      await emailHashFor(account.email),
+      sealed,
+      account.createdAt ?? new Date().toISOString(),
+    );
+  } catch (cause) {
+    if (/UNIQUE/i.test(String(cause?.message))) {
+      throw new Error(
+        "An account with this email already exists on this server. Sign in instead.",
+      );
+    }
+    throw cause;
   }
 }
 
-async function saveAccounts(data) {
-  const tmp = `${ACCOUNTS_FILE}.${process.pid}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, ACCOUNTS_FILE);
-  await chmod(ACCOUNTS_FILE, 0o600);
+async function updateAccount(account) {
+  const db = await openDb();
+  const sealed = await sealBlob(JSON.stringify(account), account.id);
+  db.prepare("UPDATE accounts SET data = ? WHERE id = ?").run(
+    sealed,
+    account.id,
+  );
+}
+
+async function insertSession(tokenHash, accountId, expiresAt) {
+  const db = await openDb();
+  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+  db.prepare(
+    "INSERT INTO sessions (token_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+  ).run(tokenHash, accountId, expiresAt, Date.now());
+}
+
+async function removeSession(tokenHash) {
+  const db = await openDb();
+  db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+}
+
+async function deleteAccountRow(accountId) {
+  const db = await openDb();
+  db.prepare("DELETE FROM sessions WHERE account_id = ?").run(accountId);
+  db.prepare("DELETE FROM account_state WHERE account_id = ?").run(accountId);
+  db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId);
+}
+
+async function storedAccountIds() {
+  const db = await openDb();
+  const ids = new Set([ROOT_ACCOUNT]);
+  for (const row of db.prepare("SELECT id FROM accounts").all())
+    ids.add(row.id);
+  for (const row of db.prepare("SELECT account_id FROM account_state").all()) {
+    ids.add(row.account_id);
+  }
+  return [...ids];
 }
 
 async function resolveAccount(req) {
   const token = text(req.headers["x-evercode-account-token"]);
   if (!token) return null;
-  const store = await loadAccounts();
+  const db = await openDb();
   const tokenHash = hashToken(token);
-  const now = Date.now();
-  const session = (store.sessions ?? []).find(
-    (item) => item.tokenHash === tokenHash && new Date(item.expiresAt).getTime() > now,
-  );
+  const session = db
+    .prepare("SELECT account_id, expires_at FROM sessions WHERE token_hash = ?")
+    .get(tokenHash);
   if (!session) return null;
-  return (store.accounts ?? []).find((item) => item.id === session.accountId) ?? null;
+  if (Number(session.expires_at) <= Date.now()) {
+    db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+    return null;
+  }
+  return await getAccountById(session.account_id);
 }
 
 async function appendActivity(entry) {
@@ -558,7 +861,10 @@ async function fetchJson(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
     const body = await response.text();
     let json = null;
     try {
@@ -593,40 +899,46 @@ export async function probeProvider({ id, apiKey, baseUrl, model }) {
 
   try {
     if (kind === "anthropic") {
-      const { response, body, json } = await fetchJson(
-        `${base}/v1/messages`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-api-key": apiKey,
-            "anthropic-version": "2023-06-01",
-          },
-          body: JSON.stringify({
-            model: model || entry.model,
-            max_tokens: 1,
-            messages: [{ role: "user", content: "ping" }],
-          }),
+      const { response, body, json } = await fetchJson(`${base}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
         },
-      );
-      if (!response.ok) return { ok: false, detail: failureDetail(response, body, json) };
-      return { ok: true, detail: `Anthropic accepted the key (${model || entry.model}).` };
+        body: JSON.stringify({
+          model: model || entry.model,
+          max_tokens: 1,
+          messages: [{ role: "user", content: "ping" }],
+        }),
+      });
+      if (!response.ok)
+        return { ok: false, detail: failureDetail(response, body, json) };
+      return {
+        ok: true,
+        detail: `Anthropic accepted the key (${model || entry.model}).`,
+      };
     }
 
     if (kind === "gemini") {
       const { response, body, json } = await fetchJson(
         `${base}/models?key=${encodeURIComponent(apiKey)}&pageSize=5`,
       );
-      if (!response.ok) return { ok: false, detail: failureDetail(response, body, json) };
+      if (!response.ok)
+        return { ok: false, detail: failureDetail(response, body, json) };
       const count = Array.isArray(json?.models) ? json.models.length : 0;
-      return { ok: true, detail: `Google accepted the key (${count} models listed).` };
+      return {
+        ok: true,
+        detail: `Google accepted the key (${count} models listed).`,
+      };
     }
 
     if (kind === "openrouter") {
       const { response, body, json } = await fetchJson(`${base}/key`, {
         headers: { authorization: `Bearer ${apiKey}` },
       });
-      if (!response.ok) return { ok: false, detail: failureDetail(response, body, json) };
+      if (!response.ok)
+        return { ok: false, detail: failureDetail(response, body, json) };
       const label = json?.data?.label ?? "key";
       return { ok: true, detail: `OpenRouter accepted the key (${label}).` };
     }
@@ -639,7 +951,8 @@ export async function probeProvider({ id, apiKey, baseUrl, model }) {
           "user-agent": "evercode",
         },
       });
-      if (!response.ok) return { ok: false, detail: failureDetail(response, body, json) };
+      if (!response.ok)
+        return { ok: false, detail: failureDetail(response, body, json) };
       const scopes = response.headers.get("x-oauth-scopes");
       return {
         ok: true,
@@ -650,13 +963,18 @@ export async function probeProvider({ id, apiKey, baseUrl, model }) {
     }
 
     // OpenAI-compatible: /models is authenticated on every provider here.
-    if (!base) return { ok: false, detail: "Add a base URL for this provider." };
+    if (!base)
+      return { ok: false, detail: "Add a base URL for this provider." };
     const { response, body, json } = await fetchJson(`${base}/models`, {
       headers: { authorization: `Bearer ${apiKey}` },
     });
-    if (!response.ok) return { ok: false, detail: failureDetail(response, body, json) };
+    if (!response.ok)
+      return { ok: false, detail: failureDetail(response, body, json) };
     const count = Array.isArray(json?.data) ? json.data.length : 0;
-    return { ok: true, detail: `${entry?.label ?? id} accepted the key (${count} models).` };
+    return {
+      ok: true,
+      detail: `${entry?.label ?? id} accepted the key (${count} models).`,
+    };
   } catch (cause) {
     return {
       ok: false,
@@ -709,7 +1027,10 @@ async function agent(backendUrl, sessionKey, path, options = {}) {
     ...(options.headers ?? {}),
   };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000);
+  const timer = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? 30_000,
+  );
   try {
     const response = await fetch(`${backendUrl}${path}`, {
       method: options.method ?? "GET",
@@ -726,9 +1047,14 @@ async function agent(backendUrl, sessionKey, path, options = {}) {
     }
     if (!response.ok) {
       const detail =
-        json?.detail ?? json?.message ?? raw.slice(0, 300) ?? response.statusText;
+        json?.detail ??
+        json?.message ??
+        raw.slice(0, 300) ??
+        response.statusText;
       const error = new Error(
-        typeof detail === "string" ? detail : JSON.stringify(detail).slice(0, 300),
+        typeof detail === "string"
+          ? detail
+          : JSON.stringify(detail).slice(0, 300),
       );
       error.status = response.status;
       throw error;
@@ -743,7 +1069,7 @@ async function agent(backendUrl, sessionKey, path, options = {}) {
 /* Model routing                                                       */
 /* ------------------------------------------------------------------ */
 
-async function pickHealthyProvider(backendUrl, sessionKey) {
+async function pickHealthyProvider() {
   const state = await loadState();
   const candidates = state.providers.filter(
     (provider) => provider.provider !== "github",
@@ -751,7 +1077,12 @@ async function pickHealthyProvider(backendUrl, sessionKey) {
   const attempts = [];
   for (const provider of candidates) {
     const result = await probeKey(provider);
-    attempts.push({ id: provider.id, label: provider.label, ok: result.ok, detail: result.detail });
+    attempts.push({
+      id: provider.id,
+      label: provider.label,
+      ok: result.ok,
+      detail: result.detail,
+    });
     if (result.ok) return { provider, attempts };
   }
   return { provider: null, attempts };
@@ -766,7 +1097,10 @@ function agentModel(provider) {
   const model = provider.model;
   if (!model) return model;
   const entry = PROVIDER_CATALOG.find((item) => item.id === provider.provider);
-  if ((entry?.local || entry?.id === "custom") && !model.startsWith("openai/")) {
+  if (
+    (entry?.local || entry?.id === "custom") &&
+    !model.startsWith("openai/")
+  ) {
     return `openai/${model}`;
   }
   return model;
@@ -827,7 +1161,9 @@ function runGit(args, { cwd, token, timeoutMs = 240_000 } = {}) {
 
 async function githubToken() {
   const state = await loadState();
-  const entry = state.providers.find((provider) => provider.provider === "github");
+  const entry = state.providers.find(
+    (provider) => provider.provider === "github",
+  );
   if (!entry) return null;
   try {
     return await open(entry.sealedKey);
@@ -838,9 +1174,10 @@ async function githubToken() {
 
 export function parseRepoInput(input) {
   const value = text(input);
-  const full = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
-    value,
-  );
+  const full =
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+      value,
+    );
   const short = /^([\w.-]+)\/([\w.-]+)$/.exec(value);
   const match = full ?? short;
   if (!match) return null;
@@ -851,14 +1188,13 @@ export function parseRepoInput(input) {
 
 async function cloneRepo({ repoInput, branch }) {
   const parsed = parseRepoInput(repoInput);
-  if (!parsed) throw new Error("Use a GitHub URL like https://github.com/owner/repo.");
+  if (!parsed)
+    throw new Error("Use a GitHub URL like https://github.com/owner/repo.");
   const root = repoRoot();
   ensureDir(root);
   const target = join(root, `${parsed.owner}__${parsed.repo}`);
   const token = await githubToken();
-  const helperArgs = token
-    ? ["-c", `credential.helper=${GIT_ENV_HELPER}`]
-    : [];
+  const helperArgs = token ? ["-c", `credential.helper=${GIT_ENV_HELPER}`] : [];
 
   if (existsSync(join(target, ".git"))) {
     const fetch = await runGit([...helperArgs, "fetch", "--all", "--prune"], {
@@ -869,7 +1205,10 @@ async function cloneRepo({ repoInput, branch }) {
       [...helperArgs, "checkout", branch || "main"],
       { cwd: target, token },
     );
-    const pull = await runGit([...helperArgs, "pull", "--ff-only"], { cwd: target, token });
+    const pull = await runGit([...helperArgs, "pull", "--ff-only"], {
+      cwd: target,
+      token,
+    });
     return {
       path: target,
       cloned: false,
@@ -897,17 +1236,26 @@ async function cloneRepo({ repoInput, branch }) {
       `git clone failed: ${clone.stderr.split("\n").filter(Boolean).slice(-3).join(" ")}`,
     );
   }
-  return { path: target, cloned: true, source: parsed.url, branch, tokenUsed: Boolean(token) };
+  return {
+    path: target,
+    cloned: true,
+    source: parsed.url,
+    branch,
+    tokenUsed: Boolean(token),
+  };
 }
 
 async function repoHead(dir) {
-  const head = await runGit(["log", "-1", "--pretty=%H%n%an%n%s"], { cwd: dir });
+  const head = await runGit(["log", "-1", "--pretty=%H%n%an%n%s"], {
+    cwd: dir,
+  });
   const count = await runGit(["ls-files"], { cwd: dir });
   return {
     commit: head.code === 0 ? head.stdout.split("\n")[0] : null,
     author: head.code === 0 ? head.stdout.split("\n")[1] : null,
     subject: head.code === 0 ? head.stdout.split("\n")[2] : null,
-    files: count.code === 0 ? count.stdout.split("\n").filter(Boolean).length : 0,
+    files:
+      count.code === 0 ? count.stdout.split("\n").filter(Boolean).length : 0,
   };
 }
 
@@ -916,31 +1264,131 @@ async function repoHead(dir) {
 /* ------------------------------------------------------------------ */
 
 export const SWARM_ROLES = [
-  { id: "architect", title: "Architect", focus: "map the code and pick the smallest safe design before edits" },
-  { id: "implementation", title: "Implementation", focus: "build the change end to end" },
-  { id: "frontend", title: "Frontend", focus: "own UI, state and accessibility of the change" },
-  { id: "backend", title: "Backend", focus: "own APIs, jobs, data flow and error handling" },
-  { id: "tests", title: "Tests", focus: "add or fix automated checks for the change" },
-  { id: "qa", title: "QA", focus: "walk real user flows and record failures with exact steps" },
-  { id: "review", title: "Reviewer", focus: "read the diff and list correctness or security problems" },
-  { id: "build", title: "Build", focus: "install dependencies, run the build and fix blockers" },
-  { id: "docs", title: "Docs", focus: "update README and user-facing notes for the change" },
-  { id: "performance", title: "Performance", focus: "find slow paths and propose measured fixes" },
-  { id: "security", title: "Security", focus: "look for injection, secret leaks and unsafe shell use" },
-  { id: "auth", title: "Auth & accounts", focus: "check sign-in, sessions, roles and per-account isolation" },
-  { id: "data", title: "Data", focus: "check fixtures, migrations, schemas and data shapes" },
-  { id: "api", title: "API design", focus: "check request and response contracts and error codes" },
-  { id: "integration", title: "Integrations", focus: "check connectors, plugins, webhooks and third-party calls" },
-  { id: "refactor", title: "Refactor", focus: "remove duplication without changing behaviour" },
-  { id: "debugging", title: "Debugger", focus: "reproduce the bug, find the root cause and prove the fix" },
-  { id: "dependencies", title: "Dependencies", focus: "check versions, licenses and known advisories" },
-  { id: "release", title: "Release", focus: "check versioning, changelog, install and rollback path" },
-  { id: "devops", title: "DevOps", focus: "check CI, scripts, env vars and deploy config" },
-  { id: "mobile", title: "Mobile & tablet", focus: "check small screens, touch targets and layout from 360 to 820 px" },
-  { id: "accessibility", title: "Accessibility", focus: "check labels, focus order, contrast and keyboard paths" },
-  { id: "i18n", title: "Localization", focus: "check text keys, plurals and layouts in other languages" },
-  { id: "observability", title: "Observability", focus: "check logs, activity history and failure messages" },
-  { id: "cost", title: "Cost", focus: "find wasted tokens, loops and calls that can be avoided" },
+  {
+    id: "architect",
+    title: "Architect",
+    focus: "map the code and pick the smallest safe design before edits",
+  },
+  {
+    id: "implementation",
+    title: "Implementation",
+    focus: "build the change end to end",
+  },
+  {
+    id: "frontend",
+    title: "Frontend",
+    focus: "own UI, state and accessibility of the change",
+  },
+  {
+    id: "backend",
+    title: "Backend",
+    focus: "own APIs, jobs, data flow and error handling",
+  },
+  {
+    id: "tests",
+    title: "Tests",
+    focus: "add or fix automated checks for the change",
+  },
+  {
+    id: "qa",
+    title: "QA",
+    focus: "walk real user flows and record failures with exact steps",
+  },
+  {
+    id: "review",
+    title: "Reviewer",
+    focus: "read the diff and list correctness or security problems",
+  },
+  {
+    id: "build",
+    title: "Build",
+    focus: "install dependencies, run the build and fix blockers",
+  },
+  {
+    id: "docs",
+    title: "Docs",
+    focus: "update README and user-facing notes for the change",
+  },
+  {
+    id: "performance",
+    title: "Performance",
+    focus: "find slow paths and propose measured fixes",
+  },
+  {
+    id: "security",
+    title: "Security",
+    focus: "look for injection, secret leaks and unsafe shell use",
+  },
+  {
+    id: "auth",
+    title: "Auth & accounts",
+    focus: "check sign-in, sessions, roles and per-account isolation",
+  },
+  {
+    id: "data",
+    title: "Data",
+    focus: "check fixtures, migrations, schemas and data shapes",
+  },
+  {
+    id: "api",
+    title: "API design",
+    focus: "check request and response contracts and error codes",
+  },
+  {
+    id: "integration",
+    title: "Integrations",
+    focus: "check connectors, plugins, webhooks and third-party calls",
+  },
+  {
+    id: "refactor",
+    title: "Refactor",
+    focus: "remove duplication without changing behaviour",
+  },
+  {
+    id: "debugging",
+    title: "Debugger",
+    focus: "reproduce the bug, find the root cause and prove the fix",
+  },
+  {
+    id: "dependencies",
+    title: "Dependencies",
+    focus: "check versions, licenses and known advisories",
+  },
+  {
+    id: "release",
+    title: "Release",
+    focus: "check versioning, changelog, install and rollback path",
+  },
+  {
+    id: "devops",
+    title: "DevOps",
+    focus: "check CI, scripts, env vars and deploy config",
+  },
+  {
+    id: "mobile",
+    title: "Mobile & tablet",
+    focus: "check small screens, touch targets and layout from 360 to 820 px",
+  },
+  {
+    id: "accessibility",
+    title: "Accessibility",
+    focus: "check labels, focus order, contrast and keyboard paths",
+  },
+  {
+    id: "i18n",
+    title: "Localization",
+    focus: "check text keys, plurals and layouts in other languages",
+  },
+  {
+    id: "observability",
+    title: "Observability",
+    focus: "check logs, activity history and failure messages",
+  },
+  {
+    id: "cost",
+    title: "Cost",
+    focus: "find wasted tokens, loops and calls that can be avoided",
+  },
 ];
 
 /** Named teams of subagents. Each swarm or loop can pick one plan. */
@@ -948,20 +1396,38 @@ export const SWARM_PRESETS = [
   {
     id: "all",
     label: "All-round team",
-    description: "Every subagent role, in order, with extra passes when the swarm is large.",
+    description:
+      "Every subagent role, in order, with extra passes when the swarm is large.",
     roles: SWARM_ROLES.map((role) => role.id),
   },
   {
     id: "ship",
     label: "Build and ship",
-    description: "From design to docs: build the change, test it, review it and get it out.",
-    roles: ["architect", "implementation", "tests", "build", "review", "docs", "integration", "qa"],
+    description:
+      "From design to docs: build the change, test it, review it and get it out.",
+    roles: [
+      "architect",
+      "implementation",
+      "tests",
+      "build",
+      "review",
+      "docs",
+      "integration",
+      "qa",
+    ],
   },
   {
     id: "fix",
     label: "Fix a bug",
     description: "Reproduce, fix, prove the fix and check the release path.",
-    roles: ["debugging", "implementation", "tests", "review", "build", "release"],
+    roles: [
+      "debugging",
+      "implementation",
+      "tests",
+      "review",
+      "build",
+      "release",
+    ],
   },
   {
     id: "secure",
@@ -972,7 +1438,8 @@ export const SWARM_PRESETS = [
   {
     id: "frontend",
     label: "Web UI and mobile",
-    description: "Cover desktop, tablet and phone layouts, touch targets and text.",
+    description:
+      "Cover desktop, tablet and phone layouts, touch targets and text.",
     roles: ["frontend", "mobile", "accessibility", "i18n", "tests", "review"],
   },
   {
@@ -989,7 +1456,8 @@ export const SWARM_PRESETS = [
  */
 export function resolveSwarmRoles(presetId, count) {
   const total = Math.max(1, Math.min(MAX_SWARM_WORKERS, Number(count) || 4));
-  const preset = SWARM_PRESETS.find((item) => item.id === presetId) ?? SWARM_PRESETS[0];
+  const preset =
+    SWARM_PRESETS.find((item) => item.id === presetId) ?? SWARM_PRESETS[0];
   const roster = preset.roles
     .map((id) => SWARM_ROLES.find((role) => role.id === id))
     .filter(Boolean);
@@ -1008,7 +1476,11 @@ export function resolveSwarmRoles(presetId, count) {
 
 /** The public list of subagents the app shows on the Agents page. */
 export function subagentRoster() {
-  return SWARM_ROLES.map((role) => ({ id: role.id, title: role.title, focus: role.focus }));
+  return SWARM_ROLES.map((role) => ({
+    id: role.id,
+    title: role.title,
+    focus: role.focus,
+  }));
 }
 
 function workerPrompt({ goal, index, total, role, repo }) {
@@ -1034,7 +1506,9 @@ function workerPrompt({ goal, index, total, role, repo }) {
  */
 async function buildAgentConfig(provider, backendUrl, sessionKey) {
   const apiKey = await open(provider.sealedKey);
-  const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(() => null);
+  const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(
+    () => null,
+  );
   const mcpConfig = settings?.agent_settings?.mcp_config;
   return {
     llm: {
@@ -1042,7 +1516,9 @@ async function buildAgentConfig(provider, backendUrl, sessionKey) {
       api_key: apiKey,
       ...(provider.baseUrl ? { base_url: provider.baseUrl } : {}),
     },
-    ...(mcpConfig && typeof mcpConfig === "object" ? { mcp_config: mcpConfig } : {}),
+    ...(mcpConfig && typeof mcpConfig === "object"
+      ? { mcp_config: mcpConfig }
+      : {}),
   };
 }
 
@@ -1078,12 +1554,16 @@ async function resolveWorkspace(repo, branch) {
  * the Agent Server's own configured model when the vault has no working key.
  */
 async function resolveRunner(backendUrl, sessionKey) {
-  const chosen = await pickHealthyProvider(backendUrl, sessionKey);
+  const chosen = await pickHealthyProvider();
   if (chosen.provider) {
     return {
       model: agentModel(chosen.provider),
       label: chosen.provider.label,
-      agentConfig: await buildAgentConfig(chosen.provider, backendUrl, sessionKey),
+      agentConfig: await buildAgentConfig(
+        chosen.provider,
+        backendUrl,
+        sessionKey,
+      ),
       attempts: chosen.attempts,
     };
   }
@@ -1092,15 +1572,25 @@ async function resolveRunner(backendUrl, sessionKey) {
   // they would fail later and hide the real cause. Say it now.
   throw new Error(
     `No model is available. Add a provider key on the Providers page, or set a model in the app settings. Tried: ${
-      chosen.attempts.map((item) => `${item.label} (${item.detail})`).join("; ") ||
-      "no keys stored"
+      chosen.attempts
+        .map((item) => `${item.label} (${item.detail})`)
+        .join("; ") || "no keys stored"
     }`,
   );
 }
 
-async function startSwarm({ backendUrl, sessionKey, goal, workers, repo, branch, preset }) {
+async function startSwarm({
+  backendUrl,
+  sessionKey,
+  goal,
+  workers,
+  repo,
+  branch,
+  preset,
+}) {
   const count = Math.max(1, Math.min(MAX_SWARM_WORKERS, Number(workers) || 4));
-  const planPreset = SWARM_PRESETS.find((item) => item.id === preset) ?? SWARM_PRESETS[0];
+  const planPreset =
+    SWARM_PRESETS.find((item) => item.id === preset) ?? SWARM_PRESETS[0];
   const workingDir = await resolveWorkspace(repo, branch);
   const runner = await resolveRunner(backendUrl, sessionKey);
   const model = runner.model;
@@ -1167,12 +1657,18 @@ async function startSwarm({ backendUrl, sessionKey, goal, workers, repo, branch,
       // A busy server can drop one create. Try it once more before giving up.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          const created = await agent(backendUrl, sessionKey, "/api/conversations", {
-            method: "POST",
-            body,
-            timeoutMs: 120_000,
-          });
-          entry.conversationId = created?.conversation_id ?? created?.id ?? null;
+          const created = await agent(
+            backendUrl,
+            sessionKey,
+            "/api/conversations",
+            {
+              method: "POST",
+              body,
+              timeoutMs: 120_000,
+            },
+          );
+          entry.conversationId =
+            created?.conversation_id ?? created?.id ?? null;
           entry.status = entry.conversationId ? "running" : "error";
           if (!entry.conversationId) {
             entry.error = `Unexpected create reply: ${JSON.stringify(created).slice(0, 200)}`;
@@ -1186,13 +1682,14 @@ async function startSwarm({ backendUrl, sessionKey, goal, workers, repo, branch,
     }
   };
   await Promise.all(
-    Array.from(
-      { length: Math.min(SWARM_CREATE_CONCURRENCY, count) },
-      () => createNext(),
+    Array.from({ length: Math.min(SWARM_CREATE_CONCURRENCY, count) }, () =>
+      createNext(),
     ),
   );
 
-  run.workersStarted = run.workers.filter((worker) => worker.conversationId).length;
+  run.workersStarted = run.workers.filter(
+    (worker) => worker.conversationId,
+  ).length;
   run.status = run.workersStarted > 0 ? "running" : "failed";
   swarmRuns.set(id, run);
   await persistSwarms();
@@ -1215,7 +1712,10 @@ async function persistSwarms() {
   state.swarms = [...swarmRuns.values()]
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, 10)
-    .map((run) => ({ ...run, workers: run.workers.slice(0, MAX_SWARM_WORKERS) }));
+    .map((run) => ({
+      ...run,
+      workers: run.workers.slice(0, MAX_SWARM_WORKERS),
+    }));
   await saveState(state);
 }
 
@@ -1226,7 +1726,9 @@ async function recentEvents(backendUrl, sessionKey, conversationId) {
     `/api/conversations/${conversationId}/events/search?limit=50`,
     { timeoutMs: 20_000 },
   ).catch(() => null);
-  return Array.isArray(events) ? events : (events?.items ?? events?.events ?? []);
+  return Array.isArray(events)
+    ? events
+    : (events?.items ?? events?.events ?? []);
 }
 
 /** The worker's final text. Fall back to the event log when the summary is empty. */
@@ -1236,14 +1738,17 @@ async function finalAnswerText(backendUrl, sessionKey, conversationId) {
     sessionKey,
     `/api/conversations/${conversationId}/agent_final_response`,
   ).catch(() => null);
-  const fromSummary = direct?.response ?? direct?.content ?? direct?.agent_response ?? "";
+  const fromSummary =
+    direct?.response ?? direct?.content ?? direct?.agent_response ?? "";
   if (String(fromSummary).trim()) return String(fromSummary).trim();
 
   const events = await recentEvents(backendUrl, sessionKey, conversationId);
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
     if (event?.kind !== "MessageEvent" || event?.source !== "agent") continue;
-    const parts = Array.isArray(event?.llm_message?.content) ? event.llm_message.content : [];
+    const parts = Array.isArray(event?.llm_message?.content)
+      ? event.llm_message.content
+      : [];
     const joined = parts
       .filter((part) => part?.type === "text")
       .map((part) => part.text)
@@ -1262,7 +1767,11 @@ async function finishSwarm({ backendUrl, sessionKey, id }) {
   while (Date.now() < deadline) {
     let pending = 0;
     for (const worker of run.workers) {
-      if (!worker.conversationId || worker.status === "done" || worker.status === "error") {
+      if (
+        !worker.conversationId ||
+        worker.status === "done" ||
+        worker.status === "error"
+      ) {
         continue;
       }
       try {
@@ -1271,9 +1780,15 @@ async function finishSwarm({ backendUrl, sessionKey, id }) {
           sessionKey,
           `/api/conversations/${worker.conversationId}`,
         );
-        const status = String(info?.execution_status ?? info?.status ?? "").toLowerCase();
+        const status = String(
+          info?.execution_status ?? info?.status ?? "",
+        ).toLowerCase();
         if (/error|stuck/.test(status)) {
-          const events = await recentEvents(backendUrl, sessionKey, worker.conversationId);
+          const events = await recentEvents(
+            backendUrl,
+            sessionKey,
+            worker.conversationId,
+          );
           const failure = [...events]
             .reverse()
             .find((event) => event?.kind === "ConversationErrorEvent");
@@ -1284,7 +1799,11 @@ async function finishSwarm({ backendUrl, sessionKey, id }) {
           continue;
         }
         if (/finished|completed|done|idle/.test(status)) {
-          const answer = await finalAnswerText(backendUrl, sessionKey, worker.conversationId);
+          const answer = await finalAnswerText(
+            backendUrl,
+            sessionKey,
+            worker.conversationId,
+          );
           worker.answer = answer || null;
           worker.status = answer ? "done" : "error";
           if (!answer) worker.error = "The run ended with no answer text.";
@@ -1394,8 +1913,12 @@ async function runLoopOnce(loop, ctx) {
       loop.runs += 1;
       loop.lastRunAt = new Date().toISOString();
       loop.lastConversationId =
-        run.workers.find((worker) => worker.conversationId)?.conversationId ?? null;
-      loop.lastError = run.status === "failed" ? "The swarm could not start its agents." : null;
+        run.workers.find((worker) => worker.conversationId)?.conversationId ??
+        null;
+      loop.lastError =
+        run.status === "failed"
+          ? "The swarm could not start its agents."
+          : null;
       if (run.status === "failed") loop.failures = (loop.failures ?? 0) + 1;
       else loop.failures = 0;
       await appendActivity({
@@ -1426,20 +1949,25 @@ async function runLoopOnce(loop, ctx) {
       .join("\n");
 
     const workingDir = await resolveWorkspace(loop.repo, loop.branch);
-    const created = await agent(ctx.backendUrl, ctx.sessionKey, "/api/conversations", {
-      method: "POST",
-      body: {
-        workspace: { kind: "LocalWorkspace", working_dir: workingDir },
-        agent: agentConfig,
-        initial_message: {
-          role: "user",
-          content: [{ type: "text", text: prompt }],
-          run: true,
+    const created = await agent(
+      ctx.backendUrl,
+      ctx.sessionKey,
+      "/api/conversations",
+      {
+        method: "POST",
+        body: {
+          workspace: { kind: "LocalWorkspace", working_dir: workingDir },
+          agent: agentConfig,
+          initial_message: {
+            role: "user",
+            content: [{ type: "text", text: prompt }],
+            run: true,
+          },
+          confirmation_policy: { kind: "NeverConfirm" },
         },
-        confirmation_policy: { kind: "NeverConfirm" },
+        timeoutMs: 60_000,
       },
-      timeoutMs: 60_000,
-    });
+    );
     loop.runs += 1;
     loop.lastRunAt = new Date().toISOString();
     loop.lastConversationId = created?.conversation_id ?? created?.id ?? null;
@@ -1501,11 +2029,17 @@ async function watchLoopRun({ ctx, loop, conversationId, runNumber }) {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 15_000));
     let info = null;
     try {
-      info = await agent(ctx.backendUrl, ctx.sessionKey, `/api/conversations/${conversationId}`);
+      info = await agent(
+        ctx.backendUrl,
+        ctx.sessionKey,
+        `/api/conversations/${conversationId}`,
+      );
     } catch {
       continue;
     }
-    const status = String(info?.execution_status ?? info?.status ?? "").toLowerCase();
+    const status = String(
+      info?.execution_status ?? info?.status ?? "",
+    ).toLowerCase();
     if (/error|stuck/.test(status)) {
       loop.lastError = status;
       await appendActivity({
@@ -1518,7 +2052,11 @@ async function watchLoopRun({ ctx, loop, conversationId, runNumber }) {
       return;
     }
     if (/finished|completed|done|idle/.test(status)) {
-      const answer = await finalAnswerText(ctx.backendUrl, ctx.sessionKey, conversationId);
+      const answer = await finalAnswerText(
+        ctx.backendUrl,
+        ctx.sessionKey,
+        conversationId,
+      );
       await appendActivity({
         kind: "loop",
         title: `Loop run ${runNumber} reported`,
@@ -1541,7 +2079,9 @@ async function watchLoopRun({ ctx, loop, conversationId, runNumber }) {
 function startLoopTimer(loop, ctx) {
   if (loop.timer) clearInterval(loop.timer);
   loop.accountId = loop.accountId ?? currentAccount();
-  loop.nextRunAt = new Date(Date.now() + loop.intervalMinutes * 60_000).toISOString();
+  loop.nextRunAt = new Date(
+    Date.now() + loop.intervalMinutes * 60_000,
+  ).toISOString();
   loop.timer = setInterval(() => {
     // The timer keeps the account context it was created in, so every run
     // uses that account's own keys, repos and activity log.
@@ -1567,7 +2107,9 @@ export function ensureSkillFrontMatter(name, content, fallbackDescription) {
       .split("\n")
       .map((line) => line.replace(/^#+\s*/, "").trim())
       .find(Boolean) ?? "Uploaded skill";
-  const description = (fallbackDescription || firstLine).slice(0, 200).replace(/\s+/g, " ");
+  const description = (fallbackDescription || firstLine)
+    .slice(0, 200)
+    .replace(/\s+/g, " ");
   return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}`;
 }
 
@@ -1609,7 +2151,8 @@ async function chooseSkillDir(backendUrl, sessionKey) {
     }
   }
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  const winner = ranked[0] && ranked[0][1] > 0 ? ranked[0][0] : SKILL_LOAD_DIRS[1];
+  const winner =
+    ranked[0] && ranked[0][1] > 0 ? ranked[0][0] : SKILL_LOAD_DIRS[1];
   if (ranked[0] && ranked[0][1] > 0) skillDirCache = winner;
   return winner;
 }
@@ -1666,23 +2209,13 @@ async function chooseMcpPhysicalKey(display) {
   const own = state.mcpServers?.[display];
   if (own?.physical) return own.physical;
   let taken = false;
-  try {
-    const files = await readdir(ACCOUNTS_DIR);
-    for (const file of files) {
-      if (!file.endsWith(".json")) continue;
-      if (file.slice(0, -5) === currentAccount()) continue;
-      try {
-        const raw = JSON.parse(await readFile(join(ACCOUNTS_DIR, file), "utf8"));
-        if (raw?.mcpServers && raw.mcpServers[display]) {
-          taken = true;
-          break;
-        }
-      } catch {
-        // Skip a file that is being written.
-      }
+  for (const accountId of await storedAccountIds()) {
+    if (accountId === currentAccount()) continue;
+    const raw = await readStoredState(accountId);
+    if (raw?.mcpServers?.[display]) {
+      taken = true;
+      break;
     }
-  } catch {
-    // No account folder yet.
   }
   return taken ? `${display}__${currentAccount().slice(0, 6)}` : display;
 }
@@ -1705,7 +2238,9 @@ function ratingSummary(ratings) {
   const count = list.length;
   const average = count ? Math.round((total / count) * 10) / 10 : 0;
   const comments = list
-    .filter((rating) => typeof rating?.comment === "string" && rating.comment.trim())
+    .filter(
+      (rating) => typeof rating?.comment === "string" && rating.comment.trim(),
+    )
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, 8)
     .map((rating) => ({
@@ -1756,7 +2291,8 @@ function allowHit(key, limit, windowMs) {
 
 /** Real client address. Never trusts the first X-Forwarded-For value. */
 function clientIp(req) {
-  const real = text(req.headers["cf-connecting-ip"]) || text(req.headers["x-real-ip"]);
+  const real =
+    text(req.headers["cf-connecting-ip"]) || text(req.headers["x-real-ip"]);
   if (real) return real.slice(0, 80);
   const chain = String(req.headers["x-forwarded-for"] ?? "")
     .split(",")
@@ -1779,13 +2315,20 @@ function enforceRate(res, key, limit, windowMs) {
 }
 
 function isPrivateAddress(hostname) {
-  const host = String(hostname).toLowerCase().replace(/^\[|\]$/g, "");
+  const host = String(hostname)
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
   if (!host) return true;
-  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
     return true;
   }
   if (host === "::1" || host === "0.0.0.0" || host === "::") return true;
-  if (/^127\./.test(host) || /^10\./.test(host) || /^0\./.test(host)) return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^0\./.test(host))
+    return true;
   if (/^192\.168\./.test(host) || /^169\.254\./.test(host)) return true;
   if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
   if (/^f[cd][0-9a-f]{2}:/i.test(host) || /^fe80:/i.test(host)) return true;
@@ -1833,7 +2376,9 @@ function base32Encode(buffer) {
   return output;
 }
 function base32Decode(input) {
-  const clean = String(input).toUpperCase().replace(/[^A-Z2-7]/g, "");
+  const clean = String(input)
+    .toUpperCase()
+    .replace(/[^A-Z2-7]/g, "");
   let bits = 0;
   let value = 0;
   const bytes = [];
@@ -1890,6 +2435,7 @@ const DANGEROUS_CONTENT = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,
   /\bsk-[A-Za-z0-9_-]{20,}/,
+  // eslint-disable-next-line no-control-regex -- this is a real NUL byte check
   /\u0000/,
 ];
 /** Returns a reason when uploaded text contains an unsafe thing. */
@@ -1911,7 +2457,13 @@ const GIT_SECRET_PATTERNS = [
   { name: "Slack token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}/ },
   { name: "Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
 ];
-const SCAN_SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "coverage"]);
+const SCAN_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+]);
 /** Look for committed keys in a repository. Never returns the secret itself. */
 async function scanRepoForSecrets(root, limitFiles = 400) {
   const findings = [];
@@ -1933,7 +2485,10 @@ async function scanRepoForSecrets(root, limitFiles = 400) {
       }
       if (!entry.isFile()) continue;
       if (entry.name === ".env" || /\.(pem|key|p12|pfx)$/i.test(entry.name)) {
-        findings.push({ file: entry.name, kind: entry.name === ".env" ? "environment file" : "key file" });
+        findings.push({
+          file: entry.name,
+          kind: entry.name === ".env" ? "environment file" : "key file",
+        });
       }
       const path = join(dir, entry.name);
       let info;
@@ -2071,95 +2626,114 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
   // back to the folders the Agent Server reads. Each account restores in its
   // own context, so one account never touches another account's secrets.
   void (async () => {
-    const accountIds = [ROOT_ACCOUNT];
+    let accountIds = [ROOT_ACCOUNT];
     try {
-      const files = await readdir(ACCOUNTS_DIR);
-      for (const file of files) {
-        if (file.endsWith(".json")) accountIds.push(file.slice(0, -5));
-      }
-    } catch {
-      // No account folder yet.
+      accountIds = await storedAccountIds();
+    } catch (cause) {
+      console.error(
+        `[evercode] could not list stored accounts: ${cause.message}`,
+      );
     }
 
     for (const accountId of accountIds) {
-      await accountStore.run(accountId, async () => {
-        const state = await loadState();
+      try {
+        await accountStore.run(accountId, async () => {
+          const state = await loadState();
 
-        for (const saved of state.swarms ?? []) {
-          const run = { ...saved, accountId };
-          swarmRuns.set(run.id, run);
-          if (run.status === "running") {
-            void finishSwarm({ backendUrl, sessionKey, id: run.id });
-          }
-        }
-
-        for (const saved of state.loops) {
-          if (saved.status !== "active") continue;
-          const loop = { ...saved, accountId, busy: false, timer: null };
-          loops.set(loop.id, loop);
-          startLoopTimer(loop, ctx);
-        }
-
-        const savedServers = Object.entries(state.mcpServers ?? {});
-        if (savedServers.length > 0) {
-          const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(
-            () => null,
-          );
-          const known = settings?.agent_settings?.mcp_config ?? {};
-          for (const [key, record] of savedServers) {
-            const physical = record?.physical ?? key;
-            if (known && physical in known) continue;
-            try {
-              const server = JSON.parse(await open(record.sealed));
-              await agent(
-                backendUrl,
-                sessionKey,
-                `/api/settings/mcp/${encodeURIComponent(physical)}`,
-                { method: "POST", body: server },
-              );
-              await appendActivity({
-                kind: "mcp",
-                title: `Connector restored: ${key}`,
-                detail: "Installed again after a server restart.",
-                status: "ok",
-              });
-            } catch (cause) {
-              await appendActivity({
-                kind: "mcp",
-                title: `Connector restore failed: ${key}`,
-                detail: cause.message,
-                status: "failed",
-              });
+          for (const saved of state.swarms ?? []) {
+            const run = { ...saved, accountId };
+            swarmRuns.set(run.id, run);
+            if (run.status === "running") {
+              void finishSwarm({ backendUrl, sessionKey, id: run.id });
             }
           }
-        }
 
-        for (const skill of state.skills ?? []) {
-          const storageName = skill.storageName || skill.name;
-          const present = await Promise.all(
-            SKILL_LOAD_DIRS.map((dir) =>
-              stat(join(dir, storageName, "SKILL.md")).catch(() => null),
-            ),
-          );
-          if (present.some(Boolean)) continue;
-          try {
-            const content = await readFile(join(skillsRoot(), storageName, "SKILL.md"), "utf8");
-            const skillDir = await chooseSkillDir(backendUrl, sessionKey);
-            await installSkillFiles(storageName, skill.filename, content, skillDir);
-          } catch {
-            // The stored copy is gone; the skills list still shows it so it can
-            // be removed from the page.
+          for (const saved of state.loops) {
+            if (saved.status !== "active") continue;
+            const loop = { ...saved, accountId, busy: false, timer: null };
+            loops.set(loop.id, loop);
+            startLoopTimer(loop, ctx);
           }
-        }
-      });
+
+          const savedServers = Object.entries(state.mcpServers ?? {});
+          if (savedServers.length > 0) {
+            const settings = await agent(
+              backendUrl,
+              sessionKey,
+              "/api/settings",
+            ).catch(() => null);
+            const known = settings?.agent_settings?.mcp_config ?? {};
+            for (const [key, record] of savedServers) {
+              const physical = record?.physical ?? key;
+              if (known && physical in known) continue;
+              try {
+                const server = JSON.parse(await open(record.sealed));
+                await agent(
+                  backendUrl,
+                  sessionKey,
+                  `/api/settings/mcp/${encodeURIComponent(physical)}`,
+                  { method: "POST", body: server },
+                );
+                await appendActivity({
+                  kind: "mcp",
+                  title: `Connector restored: ${key}`,
+                  detail: "Installed again after a server restart.",
+                  status: "ok",
+                });
+              } catch (cause) {
+                await appendActivity({
+                  kind: "mcp",
+                  title: `Connector restore failed: ${key}`,
+                  detail: cause.message,
+                  status: "failed",
+                });
+              }
+            }
+          }
+
+          for (const skill of state.skills ?? []) {
+            const storageName = skill.storageName || skill.name;
+            const present = await Promise.all(
+              SKILL_LOAD_DIRS.map((dir) =>
+                stat(join(dir, storageName, "SKILL.md")).catch(() => null),
+              ),
+            );
+            if (present.some(Boolean)) continue;
+            try {
+              const content = await readFile(
+                join(skillsRoot(), storageName, "SKILL.md"),
+                "utf8",
+              );
+              const skillDir = await chooseSkillDir(backendUrl, sessionKey);
+              await installSkillFiles(
+                storageName,
+                skill.filename,
+                content,
+                skillDir,
+              );
+            } catch {
+              // The stored copy is gone; the skills list still shows it so it can
+              // be removed from the page.
+            }
+          }
+        });
+      } catch (cause) {
+        console.error(
+          `[evercode] restore failed for an account: ${cause.message}`,
+        );
+      }
     }
   })();
 
   async function authorized(req) {
     if (!originAllowed(req)) return false;
     const header = req.headers["x-session-api-key"];
-    const bearer = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    const provided = text(Array.isArray(header) ? header[0] : header) || text(bearer);
+    const bearer = String(req.headers.authorization ?? "").replace(
+      /^Bearer\s+/i,
+      "",
+    );
+    const provided =
+      text(Array.isArray(header) ? header[0] : header) || text(bearer);
     return Boolean(sessionKey) && provided === sessionKey;
   }
 
@@ -2177,7 +2751,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
   async function statePayload(account) {
     const state = await loadState();
     const accountId = currentAccount();
-    const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(() => null);
+    const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(
+      () => null,
+    );
     return {
       account: account
         ? {
@@ -2200,12 +2776,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         description: preset.description,
         size: preset.roles.length,
       })),
-      localProviders: PROVIDER_CATALOG.filter((entry) => entry.local).map((entry) => ({
-        id: entry.id,
-        label: entry.label,
-        model: entry.model,
-        baseUrl: entry.baseUrl,
-      })),
+      localProviders: PROVIDER_CATALOG.filter((entry) => entry.local).map(
+        (entry) => ({
+          id: entry.id,
+          label: entry.label,
+          model: entry.model,
+          baseUrl: entry.baseUrl,
+        }),
+      ),
       limits: {
         maxSwarmWorkers: MAX_SWARM_WORKERS,
         maxLoopWorkers: MAX_LOOP_WORKERS,
@@ -2228,7 +2806,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         llmKeySet: settings?.llm_api_key_is_set === true,
       },
       paths: {
-        state: safePath(accountStateFile(accountId)),
+        state: safePath(DB_FILE),
         repos: safePath(repoRoot()),
         skills: safePath(skillsRoot()),
         skillLoadDirs: SKILL_LOAD_DIRS.map(safePath),
@@ -2247,15 +2825,18 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
 
     const installed = [];
     for (const [key, raw] of Object.entries(servers)) {
-      const clean = String(key)
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 64) || `server_${installed.length}`;
+      const clean =
+        String(key)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 64) || `server_${installed.length}`;
       let checkedUrl = null;
       if (raw && typeof raw === "object" && typeof raw.url === "string") {
         try {
-          checkedUrl = assertAllowedUrl(raw.url, { allowLocal: true }).toString();
+          checkedUrl = assertAllowedUrl(raw.url, {
+            allowLocal: true,
+          }).toString();
         } catch (cause) {
           installed.push({ key: clean, ok: false, error: cause.message });
           continue;
@@ -2266,8 +2847,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           ? {
               transport: "stdio",
               command: raw.command.slice(0, 300),
-              ...(Array.isArray(raw.args) ? { args: raw.args.map(String).slice(0, 40) } : {}),
-              ...(raw.env && typeof raw.env === "object" ? { env: raw.env } : {}),
+              ...(Array.isArray(raw.args)
+                ? { args: raw.args.map(String).slice(0, 40) }
+                : {}),
+              ...(raw.env && typeof raw.env === "object"
+                ? { env: raw.env }
+                : {}),
               ...(typeof raw.description === "string"
                 ? { description: raw.description.slice(0, 200) }
                 : {}),
@@ -2275,7 +2860,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           : raw && typeof raw === "object" && typeof raw.url === "string"
             ? {
                 transport:
-                  raw.transport === "sse" ? "sse" : raw.type === "sse" ? "sse" : "http",
+                  raw.transport === "sse"
+                    ? "sse"
+                    : raw.type === "sse"
+                      ? "sse"
+                      : "http",
                 url: checkedUrl,
                 ...(raw.headers && typeof raw.headers === "object"
                   ? { headers: raw.headers }
@@ -2286,7 +2875,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
               }
             : null;
       if (!server) {
-        installed.push({ key: clean, ok: false, error: "No command or url in this entry." });
+        installed.push({
+          key: clean,
+          ok: false,
+          error: "No command or url in this entry.",
+        });
         continue;
       }
       try {
@@ -2294,18 +2887,28 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         // private key on the shared Agent Server instead of overwriting the first.
         const physical = await chooseMcpPhysicalKey(clean);
         try {
-          await agent(backendUrl, sessionKey, `/api/settings/mcp/${encodeURIComponent(physical)}`, {
-            method: "POST",
-            body: server,
-          });
+          await agent(
+            backendUrl,
+            sessionKey,
+            `/api/settings/mcp/${encodeURIComponent(physical)}`,
+            {
+              method: "POST",
+              body: server,
+            },
+          );
         } catch (cause) {
           // Uploading a file that names an existing connector should update it,
           // not fail.
           if (!/already exists/i.test(cause.message)) throw cause;
-          await agent(backendUrl, sessionKey, `/api/settings/mcp/${encodeURIComponent(physical)}`, {
-            method: "PATCH",
-            body: server,
-          });
+          await agent(
+            backendUrl,
+            sessionKey,
+            `/api/settings/mcp/${encodeURIComponent(physical)}`,
+            {
+              method: "PATCH",
+              body: server,
+            },
+          );
         }
         const test = await agent(backendUrl, sessionKey, "/api/mcp/test", {
           method: "POST",
@@ -2313,7 +2916,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
             name: physical,
             server: {
               ...server,
-              type: server.transport === "stdio" ? "stdio" : server.transport === "sse" ? "sse" : "shttp",
+              type:
+                server.transport === "stdio"
+                  ? "stdio"
+                  : server.transport === "sse"
+                    ? "sse"
+                    : "shttp",
             },
             timeout: 20,
           },
@@ -2327,7 +2935,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           ok: true,
           working,
           tools: test?.tools ?? [],
-          error: working ? null : (test?.error ?? "The handshake did not answer."),
+          error: working
+            ? null
+            : (test?.error ?? "The handshake did not answer."),
         });
       } catch (cause) {
         installed.push({ key: clean, ok: false, error: cause.message });
@@ -2351,9 +2961,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       .slice(0, 64);
     if (!name) throw new Error("Give the skill a name.");
     const rawFilename = text(payload?.filename) || "SKILL.md";
-    if (/[\\/]|\.\./.test(rawFilename)) throw new Error("The file name cannot contain a path.");
+    if (/[\\/]|\.\./.test(rawFilename))
+      throw new Error("The file name cannot contain a path.");
     if (!/\.(md|markdown|txt|json|ya?ml)$/i.test(rawFilename)) {
-      throw new Error("Only text files are allowed for skills: .md, .txt, .json or .yaml.");
+      throw new Error(
+        "Only text files are allowed for skills: .md, .txt, .json or .yaml.",
+      );
     }
     const filename = rawFilename;
     const raw = typeof payload?.content === "string" ? payload.content : "";
@@ -2382,13 +2995,17 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     // Put it where the Agent Server really reads personal skills.
     const skillDir = await chooseSkillDir(backendUrl, sessionKey);
     const installed = [
-      await installSkillFiles(storageName, safeFile, content, skillDir).catch((cause) => ({
-        dir: join(skillDir, storageName),
-        ok: false,
-        error: cause.message,
-      })),
+      await installSkillFiles(storageName, safeFile, content, skillDir).catch(
+        (cause) => ({
+          dir: join(skillDir, storageName),
+          ok: false,
+          error: cause.message,
+        }),
+      ),
     ];
-    const liveDirs = installed.filter((item) => item.ok).map((item) => item.dir);
+    const liveDirs = installed
+      .filter((item) => item.ok)
+      .map((item) => item.dir);
     if (liveDirs.length === 0) {
       throw new Error(
         `The skill was not installed: ${installed.map((item) => item.error).join("; ")}`,
@@ -2426,11 +3043,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
 
   async function handleAccounts(pathname, req, res, method) {
     const body = method === "POST" ? await readJson(req) : {};
-    const store = await loadAccounts();
     const now = Date.now();
-    store.sessions = (store.sessions ?? []).filter(
-      (session) => new Date(session.expiresAt).getTime() > now,
-    );
 
     const publicAccount = (account) => ({
       id: account.id,
@@ -2440,23 +3053,19 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       createdAt: account.createdAt,
       totpEnabled: account.totpEnabled === true,
     });
-    // Mutations must touch the record inside this store, so saveAccounts
-    // writes the change back to disk.
     const signedInAccount = async () => {
       const resolved = await resolveAccount(req);
-      const found = resolved
-        ? store.accounts.find((item) => item.id === resolved.id)
-        : null;
+      const found = resolved ? await getAccountById(resolved.id) : null;
       if (!found) throw new Error("Sign in first.");
       return found;
     };
-    const issueToken = (account) => {
+    const issueToken = async (account) => {
       const token = randomBytes(32).toString("hex");
-      store.sessions.push({
-        tokenHash: hashToken(token),
-        accountId: account.id,
-        expiresAt: new Date(now + ACCOUNT_SESSION_TTL_MS).toISOString(),
-      });
+      await insertSession(
+        hashToken(token),
+        account.id,
+        now + ACCOUNT_SESSION_TTL_MS,
+      );
       return token;
     };
     const emailRule = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -2467,7 +3076,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const secret = text(process.env.TURNSTILE_SECRET_KEY);
       if (!secret) return;
       const token = text(body?.turnstileToken);
-      if (!token) throw new Error("Complete the human check before you continue.");
+      if (!token)
+        throw new Error("Complete the human check before you continue.");
       const form = new URLSearchParams({
         secret,
         response: token,
@@ -2482,7 +3092,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         },
       );
       if (!response.ok || result?.success !== true) {
-        throw new Error("The human check failed. Reload the page and try again.");
+        throw new Error(
+          "The human check failed. Reload the page and try again.",
+        );
       }
     };
 
@@ -2490,15 +3102,23 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       await verifyTurnstile(body);
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
-      if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
-      if (email.length > 254) throw new Error("That email address is too long.");
-      if (passphrase.length < 8) throw new Error("Use at least 8 characters for the passphrase.");
-      if (passphrase.length > 200) throw new Error("That passphrase is too long.");
+      if (!emailRule.test(email))
+        throw new Error("Enter a valid email address.");
+      if (email.length > 254)
+        throw new Error("That email address is too long.");
+      if (passphrase.length < 8)
+        throw new Error("Use at least 8 characters for the passphrase.");
+      if (passphrase.length > 200)
+        throw new Error("That passphrase is too long.");
       if (body.ageConfirmed !== true) {
-        throw new Error(`Confirm that you are ${MIN_AGE_YEARS} or older to create an account.`);
+        throw new Error(
+          `Confirm that you are ${MIN_AGE_YEARS} or older to create an account.`,
+        );
       }
-      if (store.accounts.some((account) => account.email === email)) {
-        throw new Error("An account with this email already exists on this server. Sign in instead.");
+      if (await getAccountByEmail(email)) {
+        throw new Error(
+          "An account with this email already exists on this server. Sign in instead.",
+        );
       }
       const salt = randomBytes(16).toString("hex");
       const account = {
@@ -2511,9 +3131,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         ageConfirmedAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
       };
-      store.accounts.push(account);
-      const token = issueToken(account);
-      await saveAccounts(store);
+      await insertAccount(account);
+      const token = await issueToken(account);
       json(res, 200, { account: publicAccount(account), token });
       return;
     }
@@ -2522,13 +3141,16 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       await verifyTurnstile(body);
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
-      if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
+      if (!emailRule.test(email))
+        throw new Error("Enter a valid email address.");
       const lock = loginFailures.get(email);
       if (lock && lock.until > now) {
         const minutes = Math.ceil((lock.until - now) / 60_000);
-        throw new Error(`Too many wrong passphrases. Try again in ${minutes} minute(s).`);
+        throw new Error(
+          `Too many wrong passphrases. Try again in ${minutes} minute(s).`,
+        );
       }
-      const account = store.accounts.find((item) => item.email === email);
+      const account = await getAccountByEmail(email);
       const failed = () => {
         const current = loginFailures.get(email) ?? { count: 0, until: 0 };
         current.count += 1;
@@ -2543,7 +3165,10 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       if (!account) failed();
       const expected = Buffer.from(account.passHash, "hex");
       const given = Buffer.from(hashSecret(passphrase, account.salt), "hex");
-      if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+      if (
+        expected.length !== given.length ||
+        !timingSafeEqual(expected, given)
+      ) {
         failed();
       }
       if (account.totpEnabled) {
@@ -2554,12 +3179,13 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           secret = "";
         }
         if (!verifyTotp(secret, body.totp)) {
-          throw new Error("Enter the 6-digit code from your authenticator app.");
+          throw new Error(
+            "Enter the 6-digit code from your authenticator app.",
+          );
         }
       }
       loginFailures.delete(email);
-      const token = issueToken(account);
-      await saveAccounts(store);
+      const token = await issueToken(account);
       json(res, 200, { account: publicAccount(account), token });
       return;
     }
@@ -2567,9 +3193,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (pathname === "/evercode/api/accounts/logout" && method === "POST") {
       const token = text(req.headers["x-evercode-account-token"]);
       if (token) {
-        const tokenHash = hashToken(token);
-        store.sessions = store.sessions.filter((item) => item.tokenHash !== tokenHash);
-        await saveAccounts(store);
+        await removeSession(hashToken(token));
       }
       json(res, 200, { ok: true });
       return;
@@ -2577,10 +3201,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
 
     if (pathname === "/evercode/api/accounts/2fa/setup" && method === "POST") {
       const account = await signedInAccount();
-      if (account.totpEnabled) throw new Error("Two-factor sign-in is already on.");
+      if (account.totpEnabled)
+        throw new Error("Two-factor sign-in is already on.");
       const secret = base32Encode(randomBytes(20));
       account.totpPending = await seal(secret);
-      await saveAccounts(store);
+      await updateAccount(account);
       const label = encodeURIComponent(`smartoai.agents:${account.email}`);
       json(res, 200, {
         secret,
@@ -2591,15 +3216,18 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
 
     if (pathname === "/evercode/api/accounts/2fa/enable" && method === "POST") {
       const account = await signedInAccount();
-      if (!account.totpPending) throw new Error("Start the two-factor setup first.");
+      if (!account.totpPending)
+        throw new Error("Start the two-factor setup first.");
       const secret = await open(account.totpPending);
       if (!verifyTotp(secret, body.code)) {
-        throw new Error("That code is not valid. Check the time on your device and try again.");
+        throw new Error(
+          "That code is not valid. Check the time on your device and try again.",
+        );
       }
       account.totpSecret = account.totpPending;
       account.totpEnabled = true;
       delete account.totpPending;
-      await saveAccounts(store);
+      await updateAccount(account);
       await appendActivity({
         kind: "account",
         title: "Two-factor sign-in turned on",
@@ -2610,7 +3238,10 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       return;
     }
 
-    if (pathname === "/evercode/api/accounts/2fa/disable" && method === "POST") {
+    if (
+      pathname === "/evercode/api/accounts/2fa/disable" &&
+      method === "POST"
+    ) {
       const account = await signedInAccount();
       let secret = "";
       try {
@@ -2623,21 +3254,27 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       }
       account.totpEnabled = false;
       delete account.totpSecret;
-      await saveAccounts(store);
+      await updateAccount(account);
       json(res, 200, { account: publicAccount(account) });
       return;
     }
 
     if (pathname === "/evercode/api/accounts/delete" && method === "POST") {
       const account = await signedInAccount();
-      if (account.provider === "guest") {
-        store.accounts = store.accounts.filter((item) => item.id !== account.id);
-      } else {
-        const passHash = hashSecret(String(body.passphrase ?? ""), account.salt);
+      if (account.provider !== "guest") {
+        const passHash = hashSecret(
+          String(body.passphrase ?? ""),
+          account.salt,
+        );
         const expected = Buffer.from(account.passHash, "hex");
         const given = Buffer.from(passHash, "hex");
-        if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
-          throw new Error("The passphrase does not match. Nothing was deleted.");
+        if (
+          expected.length !== given.length ||
+          !timingSafeEqual(expected, given)
+        ) {
+          throw new Error(
+            "The passphrase does not match. Nothing was deleted.",
+          );
         }
       }
       if (account.totpEnabled) {
@@ -2648,12 +3285,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           secret = "";
         }
         if (!verifyTotp(secret, body.totp)) {
-          throw new Error("Enter the 6-digit code from your authenticator app.");
+          throw new Error(
+            "Enter the 6-digit code from your authenticator app.",
+          );
         }
       }
-      store.accounts = store.accounts.filter((item) => item.id !== account.id);
-      store.sessions = store.sessions.filter((item) => item.accountId !== account.id);
-      await saveAccounts(store);
+      await deleteAccountRow(account.id);
       stateCache.delete(account.id);
       for (const [id, loop] of loops) {
         if (loop.accountId === account.id) {
@@ -2664,11 +3301,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       for (const [id, run] of swarmRuns) {
         if (run.accountId === account.id) swarmRuns.delete(id);
       }
-      // Remove this account's files: vault, repos and skills.
-      await rm(join(ACCOUNTS_DIR, account.id), { recursive: true, force: true }).catch(
-        () => undefined,
-      );
-      await rm(accountStateFile(account.id), { force: true }).catch(() => undefined);
+      // Remove this account's files: repos and skills.
+      await rm(join(ACCOUNTS_DIR, account.id), {
+        recursive: true,
+        force: true,
+      }).catch(() => undefined);
       json(res, 200, { deleted: true });
       return;
     }
@@ -2686,9 +3323,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         passHash: hashSecret(randomBytes(24).toString("hex"), salt),
         createdAt: new Date().toISOString(),
       };
-      store.accounts.push(account);
-      const token = issueToken(account);
-      await saveAccounts(store);
+      await insertAccount(account);
+      const token = await issueToken(account);
       json(res, 200, { account: publicAccount(account), token });
       return;
     }
@@ -2697,13 +3333,17 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const email = text(body.email).toLowerCase();
       const deviceKey = text(body.deviceKey);
       const provider = text(body.provider) === "apple" ? "apple" : "google";
-      if (!emailRule.test(email)) throw new Error("The sign-in provider returned no email.");
-      if (deviceKey.length < 8) throw new Error("This browser could not make a device key.");
+      if (!emailRule.test(email))
+        throw new Error("The sign-in provider returned no email.");
+      if (deviceKey.length < 8)
+        throw new Error("This browser could not make a device key.");
       const deviceHash = hashToken(deviceKey);
-      let account = store.accounts.find((item) => item.email === email);
+      let account = await getAccountByEmail(email);
       if (account) {
         if (account.deviceHash !== deviceHash) {
-          throw new Error("An account with this email already exists on this server. Use its own sign-in method.");
+          throw new Error(
+            "An account with this email already exists on this server. Use its own sign-in method.",
+          );
         }
       } else {
         const salt = randomBytes(16).toString("hex");
@@ -2717,10 +3357,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           deviceHash,
           createdAt: new Date().toISOString(),
         };
-        store.accounts.push(account);
+        await insertAccount(account);
       }
-      const token = issueToken(account);
-      await saveAccounts(store);
+      const token = await issueToken(account);
       json(res, 200, { account: publicAccount(account), token });
       return;
     }
@@ -2728,7 +3367,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (pathname === "/evercode/api/accounts/me" && method === "GET") {
       const account = await resolveAccount(req);
       if (!account) {
-        json(res, 401, { error: "Sign in to your smartoai.agents account to continue." });
+        json(res, 401, {
+          error: "Sign in to your smartoai.agents account to continue.",
+        });
         return;
       }
       json(res, 200, { account: publicAccount(account) });
@@ -2746,12 +3387,16 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (pathname === "/evercode/api/ratings" && method === "GET") {
       if (!enforceRate(res, `ratings:${clientIp(req)}`, 240, 60_000)) return;
       const state = await loadState();
-      json(res, 200, ratingSummary(state.ratings), { "cache-control": "public, max-age=15" });
+      json(res, 200, ratingSummary(state.ratings), {
+        "cache-control": "public, max-age=15",
+      });
       return;
     }
 
     if (!(await authorized(req))) {
-      json(res, 401, { error: "Missing or wrong session key for this server." });
+      json(res, 401, {
+        error: "Missing or wrong session key for this server.",
+      });
       return;
     }
 
@@ -2803,7 +3448,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const state = await loadState();
       json(res, 200, {
         settings: state.alerts ?? { keyLeakAlerts: true, keyLimitAlerts: true },
-        alerts: state.activity.filter((item) => item.kind === "alert").slice(0, 30),
+        alerts: state.activity
+          .filter((item) => item.kind === "alert")
+          .slice(0, 30),
       });
       return;
     }
@@ -2811,9 +3458,15 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (pathname === "/evercode/api/alerts" && method === "POST") {
       const body = await readJson(req);
       const state = await loadState();
-      const current = { keyLeakAlerts: true, keyLimitAlerts: true, ...(state.alerts ?? {}) };
-      if (typeof body.keyLeakAlerts === "boolean") current.keyLeakAlerts = body.keyLeakAlerts;
-      if (typeof body.keyLimitAlerts === "boolean") current.keyLimitAlerts = body.keyLimitAlerts;
+      const current = {
+        keyLeakAlerts: true,
+        keyLimitAlerts: true,
+        ...(state.alerts ?? {}),
+      };
+      if (typeof body.keyLeakAlerts === "boolean")
+        current.keyLeakAlerts = body.keyLeakAlerts;
+      if (typeof body.keyLimitAlerts === "boolean")
+        current.keyLimitAlerts = body.keyLimitAlerts;
       state.alerts = current;
       await saveState(state);
       json(res, 200, { settings: current });
@@ -2821,7 +3474,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/keys" && method === "POST") {
-      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+      if (
+        !enforceRate(
+          res,
+          `upload:${currentAccount()}`,
+          UPLOAD_RATE_LIMIT,
+          UPLOAD_RATE_WINDOW_MS,
+        )
+      ) {
         return;
       }
       const body = await readJson(req);
@@ -2832,7 +3492,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const apiKey = text(body.apiKey) || (entry.local ? "local" : "");
       if (!apiKey) throw new Error("The key is empty.");
       if (apiKey.length > 500) throw new Error("That key is too long.");
-      if (/[\u0000-\u001f]/.test(apiKey)) throw new Error("The key has control characters in it.");
+      // eslint-disable-next-line no-control-regex -- control characters are not allowed in keys
+      if (/[\u0000-\u001f]/.test(apiKey))
+        throw new Error("The key has control characters in it.");
 
       const baseUrl = text(body.baseUrl) || entry.baseUrl;
       const model = text(body.model) || entry.model;
@@ -2869,7 +3531,10 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const state = await loadState();
       state.providers = state.providers.filter(
         (provider) =>
-          !(provider.provider === entry.id && (provider.baseUrl ?? "") === (baseUrl ?? "")),
+          !(
+            provider.provider === entry.id &&
+            (provider.baseUrl ?? "") === (baseUrl ?? "")
+          ),
       );
       const sealedKey = await seal(apiKey);
       // Prove the stored copy decrypts before the save is reported as done.
@@ -2877,7 +3542,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       try {
         roundTrip = await open(sealedKey);
       } catch (cause) {
-        throw new Error(`The vault could not read the new key back: ${cause.message}`);
+        throw new Error(
+          `The vault could not read the new key back: ${cause.message}`,
+        );
       }
       if (roundTrip !== apiKey) {
         throw new Error("The vault wrote the key wrongly. Nothing was saved.");
@@ -2902,7 +3569,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       await appendActivity({
         kind: "key",
         title: `${record.label} key saved`,
-        detail: health.ok ? health.detail : `Saved, but the check failed: ${health.detail}`,
+        detail: health.ok
+          ? health.detail
+          : `Saved, but the check failed: ${health.detail}`,
         status: health.ok ? "ok" : "failed",
       });
       json(res, 200, { provider: providerView(record), health });
@@ -2913,7 +3582,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (keyMatch && method === "DELETE") {
       const state = await loadState();
       const before = state.providers.length;
-      state.providers = state.providers.filter((provider) => provider.id !== keyMatch[1]);
+      state.providers = state.providers.filter(
+        (provider) => provider.id !== keyMatch[1],
+      );
       await saveState(state);
       json(res, 200, { removed: before !== state.providers.length });
       return;
@@ -2931,7 +3602,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/route" && method === "POST") {
-      const chosen = await pickHealthyProvider(backendUrl, sessionKey);
+      const chosen = await pickHealthyProvider();
       if (!chosen.provider) {
         json(res, 200, {
           ok: false,
@@ -2968,7 +3639,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/mcp/upload" && method === "POST") {
-      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+      if (
+        !enforceRate(
+          res,
+          `upload:${currentAccount()}`,
+          UPLOAD_RATE_LIMIT,
+          UPLOAD_RATE_WINDOW_MS,
+        )
+      ) {
         return;
       }
       const body = await readJson(req);
@@ -2995,10 +3673,15 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       if (!key) throw new Error("No connector key.");
       const state = await loadState();
       const physical = state.mcpServers?.[key]?.physical ?? key;
-      await agent(backendUrl, sessionKey, `/api/settings/mcp/${encodeURIComponent(physical)}`, {
-        method: "PATCH",
-        body: { enabled: body.enabled !== false },
-      });
+      await agent(
+        backendUrl,
+        sessionKey,
+        `/api/settings/mcp/${encodeURIComponent(physical)}`,
+        {
+          method: "PATCH",
+          body: { enabled: body.enabled !== false },
+        },
+      );
       json(res, 200, { ok: true, key, enabled: body.enabled !== false });
       return;
     }
@@ -3009,15 +3692,27 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       if (!key) throw new Error("No connector key.");
       // Only the owner record is removed. Another account keeps its own copy.
       const physical = await dropMcpRecord(key);
-      await agent(backendUrl, sessionKey, `/api/settings/mcp/${encodeURIComponent(physical)}`, {
-        method: "DELETE",
-      }).catch(() => undefined);
+      await agent(
+        backendUrl,
+        sessionKey,
+        `/api/settings/mcp/${encodeURIComponent(physical)}`,
+        {
+          method: "DELETE",
+        },
+      ).catch(() => undefined);
       json(res, 200, { ok: true });
       return;
     }
 
     if (pathname === "/evercode/api/skills" && method === "POST") {
-      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+      if (
+        !enforceRate(
+          res,
+          `upload:${currentAccount()}`,
+          UPLOAD_RATE_LIMIT,
+          UPLOAD_RATE_WINDOW_MS,
+        )
+      ) {
         return;
       }
       const body = await readJson(req);
@@ -3031,12 +3726,16 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const skill = state.skills.find((item) => item.name === skillDelete[1]);
       if (skill) {
         const storageName = skill.storageName || skill.name;
-        await rm(join(skillsRoot(), storageName), { recursive: true, force: true });
+        await rm(join(skillsRoot(), storageName), {
+          recursive: true,
+          force: true,
+        });
         // Remove it from the folders the Agent Server reads, too.
         for (const dir of SKILL_LOAD_DIRS) {
-          await rm(join(dir, storageName), { recursive: true, force: true }).catch(
-            () => undefined,
-          );
+          await rm(join(dir, storageName), {
+            recursive: true,
+            force: true,
+          }).catch(() => undefined);
         }
         state.skills = state.skills.filter((item) => item.name !== skill.name);
         await saveState(state);
@@ -3062,7 +3761,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           detail: `Found ${findings.length} file(s) that may hold keys: ${findings
             .slice(0, 5)
             .map((item) => `${item.file} (${item.kind})`)
-            .join(", ")}. Rotate any real key and add these files to .gitignore.`,
+            .join(
+              ", ",
+            )}. Rotate any real key and add these files to .gitignore.`,
           status: "warning",
         });
       }
@@ -3072,7 +3773,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         detail: `${head.files} files · ${head.commit?.slice(0, 8) ?? "no commits"} · ${safePath(result.path)}`,
         status: "done",
       });
-      json(res, 200, { ...result, path: safePath(result.path), ...head, secretFindings: findings });
+      json(res, 200, {
+        ...result,
+        path: safePath(result.path),
+        ...head,
+        secretFindings: findings,
+      });
       return;
     }
 
@@ -3119,14 +3825,27 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/swarm" && method === "POST") {
-      if (!enforceRate(res, `ai:${currentAccount()}`, AI_RATE_LIMIT, AI_RATE_WINDOW_MS)) return;
+      if (
+        !enforceRate(
+          res,
+          `ai:${currentAccount()}`,
+          AI_RATE_LIMIT,
+          AI_RATE_WINDOW_MS,
+        )
+      )
+        return;
       const body = await readJson(req);
       const goal = text(body.goal);
       if (goal.length < 4) throw new Error("Write the goal first.");
-      if (goal.length > 8000) throw new Error("That goal is too long. Keep it under 8000 characters.");
+      if (goal.length > 8000)
+        throw new Error(
+          "That goal is too long. Keep it under 8000 characters.",
+        );
       // Cost guard: limit how many paid swarms run at the same time.
       const active = [...swarmRuns.values()].filter(
-        (run) => (run.accountId ?? ROOT_ACCOUNT) === currentAccount() && run.status === "running",
+        (run) =>
+          (run.accountId ?? ROOT_ACCOUNT) === currentAccount() &&
+          run.status === "running",
       );
       if (active.length >= MAX_ACTIVE_SWARMS) {
         throw new Error(
@@ -3167,24 +3886,42 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/loops" && method === "POST") {
-      if (!enforceRate(res, `ai:${currentAccount()}`, AI_RATE_LIMIT, AI_RATE_WINDOW_MS)) return;
+      if (
+        !enforceRate(
+          res,
+          `ai:${currentAccount()}`,
+          AI_RATE_LIMIT,
+          AI_RATE_WINDOW_MS,
+        )
+      )
+        return;
       const body = await readJson(req);
       const goal = text(body.goal);
       if (goal.length < 4) throw new Error("Write the standing goal first.");
-      if (goal.length > 8000) throw new Error("That goal is too long. Keep it under 8000 characters.");
+      if (goal.length > 8000)
+        throw new Error(
+          "That goal is too long. Keep it under 8000 characters.",
+        );
       const mine = [...loops.values()].filter(
-        (item) => item.accountId === currentAccount() && item.status === "active",
+        (item) =>
+          item.accountId === currentAccount() && item.status === "active",
       );
       if (mine.length >= MAX_ACTIVE_LOOPS) {
-        throw new Error(`You can run ${MAX_ACTIVE_LOOPS} standing loops at once. Stop one first.`);
+        throw new Error(
+          `You can run ${MAX_ACTIVE_LOOPS} standing loops at once. Stop one first.`,
+        );
       }
       const intervalMinutes = Math.max(
         LOOP_MIN_INTERVAL_MINUTES,
         Math.min(24 * 60, Number(body.intervalMinutes) || 30),
       );
-      const workers = Math.max(1, Math.min(MAX_LOOP_WORKERS, Number(body.workers) || 1));
+      const workers = Math.max(
+        1,
+        Math.min(MAX_LOOP_WORKERS, Number(body.workers) || 1),
+      );
       const preset =
-        SWARM_PRESETS.find((item) => item.id === text(body.preset)) ?? SWARM_PRESETS[0];
+        SWARM_PRESETS.find((item) => item.id === text(body.preset)) ??
+        SWARM_PRESETS[0];
       const loop = {
         id: randomUUID(),
         accountId: currentAccount(),
@@ -3213,7 +3950,10 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       await saveState(state);
       await appendActivity({
         kind: "loop",
-        title: workers > 1 ? `24/7 worker started (${workers} agents per run)` : "24/7 loop started",
+        title:
+          workers > 1
+            ? `24/7 worker started (${workers} agents per run)`
+            : "24/7 loop started",
         detail: `${goal.slice(0, 160)} · every ${intervalMinutes} min`,
         ref: loop.id,
         status: "active",
@@ -3226,7 +3966,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     const loopRun = /^\/evercode\/api\/loops\/([\w-]+)\/run$/.exec(pathname);
     if (loopRun && method === "POST") {
       const loop = loops.get(loopRun[1]);
-      if (!loop || loop.accountId !== currentAccount()) throw new Error("That loop is not running.");
+      if (!loop || loop.accountId !== currentAccount())
+        throw new Error("That loop is not running.");
       void runLoopOnce(loop, ctx);
       json(res, 200, { ok: true, loop: publicLoop(loop) });
       return;
@@ -3278,13 +4019,24 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const found = [];
       for (const cli of clis) {
         const check = await new Promise((resolvePromise) => {
-          const child = spawn("sh", ["-c", `command -v ${cli.command} && ${cli.command} --version 2>/dev/null | head -1`], {
-            stdio: ["ignore", "pipe", "pipe"],
-          });
+          const child = spawn(
+            "sh",
+            [
+              "-c",
+              `command -v ${cli.command} && ${cli.command} --version 2>/dev/null | head -1`,
+            ],
+            {
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
           let out = "";
-          child.stdout.on("data", (data) => { out += data.toString(); });
+          child.stdout.on("data", (data) => {
+            out += data.toString();
+          });
           child.on("error", () => resolvePromise(null));
-          child.on("close", (code) => resolvePromise(code === 0 ? out.trim() : null));
+          child.on("close", (code) =>
+            resolvePromise(code === 0 ? out.trim() : null),
+          );
         });
         if (check) found.push({ ...cli, version: check.split("\n").pop() });
       }
@@ -3322,44 +4074,73 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const method = req.method ?? "GET";
       // Ratings are shared by the whole app: public GET, signed POST.
       if (pathname === "/evercode/api/ratings") {
-        await accountStore.run(ROOT_ACCOUNT, () => handleRoute(pathname, req, res, url));
+        await accountStore.run(ROOT_ACCOUNT, () =>
+          handleRoute(pathname, req, res, url),
+        );
         return true;
       }
       // Sign-up and sign-in are limited hard per IP address.
       if (pathname.startsWith("/evercode/api/accounts/") && method === "POST") {
         if (
-          !["/logout", "/2fa/setup", "/2fa/enable", "/2fa/disable", "/delete"].some((suffix) =>
-            pathname.endsWith(suffix),
-          ) &&
-          !enforceRate(res, `auth:${clientIp(req)}`, AUTH_RATE_LIMIT, AUTH_RATE_WINDOW_MS)
+          ![
+            "/logout",
+            "/2fa/setup",
+            "/2fa/enable",
+            "/2fa/disable",
+            "/delete",
+          ].some((suffix) => pathname.endsWith(suffix)) &&
+          !enforceRate(
+            res,
+            `auth:${clientIp(req)}`,
+            AUTH_RATE_LIMIT,
+            AUTH_RATE_WINDOW_MS,
+          )
         ) {
           return true;
         }
       }
       if (!(await authorized(req))) {
-        json(res, 401, { error: "Missing or wrong session key for this server." });
+        json(res, 401, {
+          error: "Missing or wrong session key for this server.",
+        });
         return true;
       }
       // Account routes run before an account exists (sign-up, sign-in, guest).
       if (pathname.startsWith("/evercode/api/accounts/")) {
-        await accountStore.run(ROOT_ACCOUNT, () => handleAccounts(pathname, req, res, method));
+        await accountStore.run(ROOT_ACCOUNT, () =>
+          handleAccounts(pathname, req, res, method),
+        );
         return true;
       }
       const account = await resolveAccount(req);
       if (!account) {
-        json(res, 401, { error: "Sign in to your smartoai.agents account to continue." });
+        json(res, 401, {
+          error: "Sign in to your smartoai.agents account to continue.",
+        });
         return true;
       }
       // General API limit per IP and per account. The ratings GET is public.
       if (
-        !enforceRate(res, `api:${clientIp(req)}`, API_RATE_LIMIT, API_RATE_WINDOW_MS) ||
-        !enforceRate(res, `acct:${account.id}`, API_RATE_LIMIT, API_RATE_WINDOW_MS)
+        !enforceRate(
+          res,
+          `api:${clientIp(req)}`,
+          API_RATE_LIMIT,
+          API_RATE_WINDOW_MS,
+        ) ||
+        !enforceRate(
+          res,
+          `acct:${account.id}`,
+          API_RATE_LIMIT,
+          API_RATE_WINDOW_MS,
+        )
       ) {
         return true;
       }
       // Every other call runs inside this account's own context, so a key,
       // connector, skill, loop or swarm of one account is invisible to another.
-      await accountStore.run(account.id, () => handleRoute(pathname, req, res, url, account));
+      await accountStore.run(account.id, () =>
+        handleRoute(pathname, req, res, url, account),
+      );
     } catch (cause) {
       if (!res.headersSent) {
         json(res, 400, { error: cause?.message ?? "Request failed." });

@@ -1,7 +1,8 @@
 import { Readable } from "node:stream";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
@@ -22,7 +23,9 @@ async function call(
   options: { body?: unknown; token?: string; sessionKey?: string | null } = {},
 ) {
   const req = Readable.from(
-    options.body === undefined ? [] : [Buffer.from(JSON.stringify(options.body))],
+    options.body === undefined
+      ? []
+      : [Buffer.from(JSON.stringify(options.body))],
   ) as unknown as {
     method: string;
     headers: Record<string, string>;
@@ -32,8 +35,10 @@ async function call(
     host: "example.test",
     ...(options.sessionKey === null
       ? {}
-      : { "x-session-api-key": options.sessionKey ?? SESSION_KEY,
-    "x-real-ip": "198.51.100.7" }),
+      : {
+          "x-session-api-key": options.sessionKey ?? SESSION_KEY,
+          "x-real-ip": "198.51.100.7",
+        }),
     ...(options.token ? { "x-evercode-account-token": options.token } : {}),
   };
 
@@ -99,16 +104,31 @@ describe("evercode accounts and isolation", () => {
 
   it("registers, signs in and rejects a wrong passphrase", async () => {
     const email = `alice-${Date.now()}@example.com`;
-    const created = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email, name: "Alice", passphrase: "correct-horse", ageConfirmed: true },
-    });
+    const created = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/register",
+      {
+        body: {
+          email,
+          name: "Alice",
+          passphrase: "correct-horse",
+          ageConfirmed: true,
+        },
+      },
+    );
     expect(created.status).toBe(200);
     expect(created.body.account.email).toBe(email);
     expect(typeof created.body.token).toBe("string");
 
-    const duplicate = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email, passphrase: "correct-horse", ageConfirmed: true },
-    });
+    const duplicate = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/register",
+      {
+        body: { email, passphrase: "correct-horse", ageConfirmed: true },
+      },
+    );
     expect(duplicate.status).toBe(400);
     expect(String(duplicate.body.error)).toMatch(/already exists/i);
 
@@ -118,19 +138,37 @@ describe("evercode accounts and isolation", () => {
     expect(wrong.status).toBe(400);
     expect(String(wrong.body.error)).toMatch(/wrong/i);
 
-    const signedIn = await call(handle, "POST", "/evercode/api/accounts/login", {
-      body: { email, passphrase: "correct-horse", ageConfirmed: true },
-    });
+    const signedIn = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/login",
+      {
+        body: { email, passphrase: "correct-horse", ageConfirmed: true },
+      },
+    );
     expect(signedIn.status).toBe(200);
     expect(typeof signedIn.body.token).toBe("string");
   });
 
   it("keeps each account's keys, skills and activity private", async () => {
-    const alice = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `a-${Date.now()}@example.com`, passphrase: "alice-pass-1", ageConfirmed: true },
-    });
+    const alice = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/register",
+      {
+        body: {
+          email: `a-${Date.now()}@example.com`,
+          passphrase: "alice-pass-1",
+          ageConfirmed: true,
+        },
+      },
+    );
     const bob = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `b-${Date.now()}@example.com`, passphrase: "bob-pass-123", ageConfirmed: true },
+      body: {
+        email: `b-${Date.now()}@example.com`,
+        passphrase: "bob-pass-123",
+        ageConfirmed: true,
+      },
     });
     const aliceToken = alice.body.token;
     const bobToken = bob.body.token;
@@ -166,9 +204,14 @@ describe("evercode accounts and isolation", () => {
     expect(bobState.body.activity).toHaveLength(0);
 
     // Bob cannot delete Alice's key, even with its id.
-    const bobDelete = await call(handle, "DELETE", `/evercode/api/keys/${keyId}`, {
-      token: bobToken,
-    });
+    const bobDelete = await call(
+      handle,
+      "DELETE",
+      `/evercode/api/keys/${keyId}`,
+      {
+        token: bobToken,
+      },
+    );
     expect(bobDelete.body.removed).toBe(false);
     const stillThere = await call(handle, "GET", "/evercode/api/state", {
       token: aliceToken,
@@ -176,21 +219,40 @@ describe("evercode accounts and isolation", () => {
     expect(stillThere.body.providers).toHaveLength(1);
 
     // Alice can delete her own key.
-    const aliceDelete = await call(handle, "DELETE", `/evercode/api/keys/${keyId}`, {
-      token: aliceToken,
-    });
+    const aliceDelete = await call(
+      handle,
+      "DELETE",
+      `/evercode/api/keys/${keyId}`,
+      {
+        token: aliceToken,
+      },
+    );
     expect(aliceDelete.body.removed).toBe(true);
 
-    // Each account has its own state file on disk.
-    const files = readdirSync(join(stateDir, "accounts")).filter((file) =>
-      file.endsWith(".json"),
-    );
-    expect(files.length).toBeGreaterThanOrEqual(2);
-    expect(files).toContain(`${alice.body.account.id}.json`);
-    expect(files).toContain(`${bob.body.account.id}.json`);
+    // Each account has its own sealed state row in the encrypted database.
+    const db = new DatabaseSync(join(stateDir, "evercode.db"), {
+      readOnly: true,
+    });
+    try {
+      const rows = db
+        .prepare(
+          "SELECT account_id FROM account_state WHERE account_id IN (?, ?)",
+        )
+        .all(alice.body.account.id, bob.body.account.id);
+      expect(rows).toHaveLength(2);
+      const stored = db
+        .prepare("SELECT data FROM account_state WHERE account_id = ?")
+        .get(alice.body.account.id) as { data: string };
+      expect(String(stored.data)).toMatch(/^v1:/);
+      expect(String(stored.data)).not.toContain("sk-alice-secret-key");
+    } finally {
+      db.close();
+    }
 
     // Exposes the real local and hosted provider choices.
-    const catalog = aliceState.body.providerCatalog.map((entry: { id: string }) => entry.id);
+    const catalog = aliceState.body.providerCatalog.map(
+      (entry: { id: string }) => entry.id,
+    );
     expect(catalog).toContain("ollama");
     expect(catalog).toContain("lmstudio");
     expect(catalog).toContain("llamacpp");
@@ -200,9 +262,14 @@ describe("evercode accounts and isolation", () => {
 
   it("never accepts a sign-up with an empty or invalid email", async () => {
     for (const email of ["", "   ", "not-an-email", "missing@domain"]) {
-      const result = await call(handle, "POST", "/evercode/api/accounts/register", {
-        body: { email, passphrase: "long-enough-pass", ageConfirmed: true },
-      });
+      const result = await call(
+        handle,
+        "POST",
+        "/evercode/api/accounts/register",
+        {
+          body: { email, passphrase: "long-enough-pass", ageConfirmed: true },
+        },
+      );
       expect(result.status).toBe(400);
       expect(String(result.body.error)).toMatch(/email/i);
     }
@@ -210,9 +277,18 @@ describe("evercode accounts and isolation", () => {
 
   it("saves a localhost server with no API key and lists the subagents", async () => {
     const id = Date.now();
-    const account = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `local-${id}@example.com`, passphrase: "local-pass-123", ageConfirmed: true },
-    });
+    const account = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/register",
+      {
+        body: {
+          email: `local-${id}@example.com`,
+          passphrase: "local-pass-123",
+          ageConfirmed: true,
+        },
+      },
+    );
     const token = account.body.token;
 
     const saved = await call(handle, "POST", "/evercode/api/keys", {
@@ -228,9 +304,9 @@ describe("evercode accounts and isolation", () => {
     expect(state.status).toBe(200);
     expect(state.body.subagents.length).toBeGreaterThanOrEqual(24);
     expect(state.body.swarmPresets.length).toBeGreaterThanOrEqual(6);
-    expect(state.body.localProviders.map((entry: { id: string }) => entry.id)).toEqual(
-      expect.arrayContaining(["ollama", "lmstudio", "llamacpp"]),
-    );
+    expect(
+      state.body.localProviders.map((entry: { id: string }) => entry.id),
+    ).toEqual(expect.arrayContaining(["ollama", "lmstudio", "llamacpp"]));
     expect(state.body.providers).toHaveLength(1);
   });
 
