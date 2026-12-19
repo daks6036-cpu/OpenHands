@@ -283,6 +283,19 @@ describe("evercode hardening", () => {
       true,
     );
 
+    const ratioBomb = inspectZipBuffer(
+      makeZip([
+        {
+          name: "a.txt",
+          data: "a".repeat(2 * 1024 * 1024),
+          method: 8,
+          declaredSize: 2 * 1024 * 1024,
+        },
+      ]),
+    );
+    // A 2 MB declared size with tiny compressed data is a bomb by ratio.
+    expect(ratioBomb.ok).toBe(false);
+
     const notZip = inspectZipBuffer(Buffer.from("not a zip file at all"));
     expect(notZip.ok).toBe(false);
   });
@@ -350,6 +363,23 @@ describe("evercode hardening", () => {
       scan.body?.findings as { rule: string; line: number }[]
     ).find((item) => item.rule === "code-execution");
     expect(evalFinding?.line).toBe(2);
+
+    // A comment that mentions eval must not count as a finding.
+    const commentZip = makeZip([
+      {
+        name: "src/note.js",
+        data: "// do not use eval() here\nexport const ok = 1;\n",
+      },
+    ]);
+    const up2 = await call(
+      handle,
+      "POST",
+      "/evercode/api/repos/upload?name=comment-app",
+      { token, rawBody: commentZip },
+    );
+    expect(up2.status).toBe(200);
+    const scan2 = (up2.body?.scan as { findings: { rule: string }[] }).findings;
+    expect(scan2.some((item) => item.rule === "code-execution")).toBe(false);
 
     const download = await call(
       handle,

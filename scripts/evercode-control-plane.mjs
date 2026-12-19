@@ -33,7 +33,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
-import { mkdirSync, existsSync } from "node:fs";
+import { mkdirSync, existsSync, realpathSync } from "node:fs";
 import {
   chmod,
   readFile,
@@ -2510,6 +2510,12 @@ const SCAN_SKIP_DIRS = new Set([
   "dist",
   "build",
   "coverage",
+  "tests",
+  "__tests__",
+  "test",
+  "spec",
+  ".next",
+  "out",
 ]);
 /** Look for committed keys in a repository. Never returns the secret itself. */
 async function scanRepoForSecrets(root, limitFiles = 400) {
@@ -2809,10 +2815,15 @@ export function inspectZipBuffer(buffer) {
       message: `The zip unpacks to ${Math.round(totalBytes / 1048576)} MB. Limit is ${Math.round(MAX_ZIP_UNPACKED_BYTES / 1048576)} MB.`,
     });
   }
+  const ratio =
+    totalCompressed > 0
+      ? totalBytes / totalCompressed
+      : totalBytes > 0
+        ? Infinity
+        : 1;
   if (
-    totalBytes > 20 * 1024 * 1024 &&
-    totalCompressed > 0 &&
-    totalBytes / totalCompressed > MAX_ZIP_RATIO
+    (totalBytes > 1024 * 1024 && ratio > MAX_ZIP_RATIO) ||
+    (totalCompressed === 0 && totalBytes > 1024 * 1024)
   ) {
     findings.push({
       level: "block",
@@ -2991,6 +3002,16 @@ async function scanRepoForRisks(root, limitFiles = 500) {
       const lines = body.split(/\r?\n/);
       for (const rule of RISK_RULES) {
         for (let index = 0; index < lines.length; index += 1) {
+          const trimmed = lines[index].trim();
+          // Skip comment lines to cut false positives.
+          if (
+            trimmed.startsWith("//") ||
+            trimmed.startsWith("#") ||
+            trimmed.startsWith("*") ||
+            trimmed.startsWith("/*")
+          ) {
+            continue;
+          }
           if (rule.pattern.test(lines[index])) {
             findings.push({
               file,
@@ -4292,7 +4313,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       if (!existsSync(dir)) {
         throw new Error("That repository does not exist on this server.");
       }
-      return dir;
+      // Resolve symlinks so a link inside the workspace cannot point at
+      // another account's folder or system files.
+      const realRoot = realpathSync(root);
+      const realDir = realpathSync(dir);
+      if (realDir === realRoot || !realDir.startsWith(`${realRoot}${sep}`)) {
+        throw new Error("Only repositories in your own workspace can be used.");
+      }
+      return realDir;
     };
 
     // Check a zip file before any part of it is unpacked or kept.
