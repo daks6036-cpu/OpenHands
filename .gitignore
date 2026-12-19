@@ -48,3 +48,6 @@ build-fresh/
 # Per-arch runtime downloads for macOS universal builds (ELECTRON_ARCH=universal)
 /resources/bin-*/
 /resources/node-*/
+
+# Security audit notes (never publish)
+AUDIT.md

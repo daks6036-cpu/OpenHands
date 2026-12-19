@@ -26,6 +26,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   hkdfSync,
   randomBytes,
   randomUUID,
@@ -57,6 +58,32 @@ const MAX_LOOP_WORKERS = 50;
 const LOOP_MIN_INTERVAL_MINUTES = 1;
 const ACTIVITY_LIMIT = 300;
 const PROBE_TTL_MS = 60_000;
+/** Security limits. Every limit is enforced on the server, never only in UI. */
+const AUTH_RATE_LIMIT = 40;
+const AUTH_RATE_WINDOW_MS = 15 * 60_000;
+const LOGIN_FAILURE_LIMIT = 8;
+const LOGIN_LOCK_MS = 15 * 60_000;
+const API_RATE_LIMIT = 900;
+const API_RATE_WINDOW_MS = 60_000;
+const AI_RATE_LIMIT = 30;
+const AI_RATE_WINDOW_MS = 60_000;
+const UPLOAD_RATE_LIMIT = 60;
+const UPLOAD_RATE_WINDOW_MS = 60_000;
+const MAX_ACTIVE_SWARMS = 2;
+const MAX_ACTIVE_LOOPS = 3;
+const MAX_LOOP_RUNS_PER_DAY = 200;
+const MAX_LOOP_FAILURES = 5;
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_SKILL_BYTES = 512 * 1024;
+const MIN_AGE_YEARS = 13;
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  "cross-origin-resource-policy": "same-origin",
+  "x-permitted-cross-domain-policies": "none",
+};
 
 export const PROVIDER_CATALOG = [
   {
@@ -425,7 +452,16 @@ function emptyState() {
     ratings: [],
     // Uploaded connectors, sealed, so they can be re-installed after a restart.
     mcpServers: {},
+    // Alert switches. Users can turn the API key alerts off here.
+    alerts: { keyLeakAlerts: true, keyLimitAlerts: true },
   };
+}
+
+async function recordAlert(entry) {
+  const state = await loadState();
+  if (entry.kind === "keyLeak" && state.alerts?.keyLeakAlerts === false) return;
+  if (entry.kind === "keyLimit" && state.alerts?.keyLimitAlerts === false) return;
+  await appendActivity({ ...entry, kind: "alert", alertKind: entry.kind, status: "warning" });
 }
 
 async function loadState() {
@@ -1306,7 +1342,28 @@ function publicLoop(loop) {
 
 async function runLoopOnce(loop, ctx) {
   if (loop.busy) return;
+  // Cost guard: a loop cannot run forever without a pause.
+  const today = new Date().toISOString().slice(0, 10);
+  if (loop.day !== today) {
+    loop.day = today;
+    loop.dailyRuns = 0;
+  }
+  if ((loop.dailyRuns ?? 0) >= MAX_LOOP_RUNS_PER_DAY) {
+    loop.status = "paused";
+    loop.lastError = `Paused after ${MAX_LOOP_RUNS_PER_DAY} runs in one day.`;
+    if (loop.timer) clearInterval(loop.timer);
+    await appendActivity({
+      kind: "alert",
+      alertKind: "loopLimit",
+      title: "Loop paused: daily run limit reached",
+      detail: `${loop.goal.slice(0, 140)} — ${MAX_LOOP_RUNS_PER_DAY} runs in one day. Start it again when you are ready.`,
+      ref: loop.id,
+      status: "warning",
+    });
+    return;
+  }
   loop.busy = true;
+  loop.dailyRuns = (loop.dailyRuns ?? 0) + 1;
   try {
     // A loop with more than one agent deploys a full swarm on every tick.
     if ((loop.workers ?? 1) > 1) {
@@ -1324,6 +1381,8 @@ async function runLoopOnce(loop, ctx) {
       loop.lastConversationId =
         run.workers.find((worker) => worker.conversationId)?.conversationId ?? null;
       loop.lastError = run.status === "failed" ? "The swarm could not start its agents." : null;
+      if (run.status === "failed") loop.failures = (loop.failures ?? 0) + 1;
+      else loop.failures = 0;
       await appendActivity({
         kind: "loop",
         title: `Loop run ${loop.runs} deployed ${run.workers.length} agent(s)`,
@@ -1386,6 +1445,7 @@ async function runLoopOnce(loop, ctx) {
     }
   } catch (cause) {
     loop.lastError = cause.message;
+    loop.failures = (loop.failures ?? 0) + 1;
     await appendActivity({
       kind: "loop",
       title: "Loop run failed",
@@ -1393,6 +1453,19 @@ async function runLoopOnce(loop, ctx) {
       ref: loop.id,
       status: "failed",
     });
+    // A loop that keeps failing stops itself instead of burning money.
+    if (loop.failures >= MAX_LOOP_FAILURES) {
+      loop.status = "paused";
+      if (loop.timer) clearInterval(loop.timer);
+      await appendActivity({
+        kind: "alert",
+        alertKind: "loopLimit",
+        title: "Loop paused after repeated failures",
+        detail: `${loop.goal.slice(0, 140)} — stopped after ${loop.failures} failed runs in a row.`,
+        ref: loop.id,
+        status: "warning",
+      });
+    }
   } finally {
     loop.busy = false;
     loop.nextRunAt = new Date(
@@ -1629,15 +1702,296 @@ function ratingSummary(ratings) {
   return { count, average, total, distribution, comments };
 }
 
-function json(res, status, body) {
+function json(res, status, body, extraHeaders = {}) {
   const payload = Buffer.from(JSON.stringify(body), "utf8");
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     "content-type": "application/json; charset=utf-8",
     "content-length": payload.length,
     "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
+    ...extraHeaders,
   });
   res.end(payload);
+}
+
+/* ------------------------------------------------------------------ */
+/* Security helpers: rate limits, input checks, SSRF, 2FA, scans       */
+/* ------------------------------------------------------------------ */
+
+const rateBuckets = new Map();
+const loginFailures = new Map();
+
+/** Count one hit for a key. Returns false when the limit is used up. */
+function allowHit(key, limit, windowMs) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(key);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + windowMs };
+    rateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  if (rateBuckets.size > 20000) {
+    for (const [name, value] of rateBuckets) {
+      if (now > value.resetAt) rateBuckets.delete(name);
+    }
+  }
+  bucket.retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  return bucket.count <= limit;
+}
+
+/** Real client address. Never trusts the first X-Forwarded-For value. */
+function clientIp(req) {
+  const real = text(req.headers["cf-connecting-ip"]) || text(req.headers["x-real-ip"]);
+  if (real) return real.slice(0, 80);
+  const chain = String(req.headers["x-forwarded-for"] ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  // The last hop is the one added by our own proxy.
+  if (chain.length > 0) return chain[chain.length - 1].slice(0, 80);
+  return String(req.socket?.remoteAddress ?? "unknown").slice(0, 80);
+}
+
+function enforceRate(res, key, limit, windowMs) {
+  if (allowHit(key, limit, windowMs)) return true;
+  json(
+    res,
+    429,
+    { error: "Too many requests. Wait a moment and try again." },
+    { "retry-after": String(Math.ceil(windowMs / 1000)) },
+  );
+  return false;
+}
+
+function isPrivateAddress(hostname) {
+  const host = String(hostname).toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  if (host === "::1" || host === "0.0.0.0" || host === "::") return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^0\./.test(host)) return true;
+  if (/^192\.168\./.test(host) || /^169\.254\./.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(host) || /^fe80:/i.test(host)) return true;
+  return false;
+}
+
+/** Only http(s) URLs. Blocks localhost and private ranges unless allowed. */
+function assertAllowedUrl(raw, { allowLocal = false } = {}) {
+  let url;
+  try {
+    url = new URL(String(raw));
+  } catch {
+    throw new Error("That URL is not valid.");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("Only http and https URLs are allowed.");
+  }
+  if (url.username || url.password) {
+    throw new Error("Put keys in the key field, not inside the URL.");
+  }
+  if (isPrivateAddress(url.hostname) && !allowLocal) {
+    throw new Error("Private and localhost URLs are not allowed here.");
+  }
+  // The cloud metadata address is never allowed, even for local servers.
+  if (url.hostname === "169.254.169.254" || /^169\.254\./.test(url.hostname)) {
+    throw new Error("That URL points to a blocked address.");
+  }
+  return url;
+}
+
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Encode(buffer) {
+  let bits = 0;
+  let value = 0;
+  let output = "";
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += BASE32[(value << (5 - bits)) & 31];
+  return output;
+}
+function base32Decode(input) {
+  const clean = String(input).toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const char of clean) {
+    const index = BASE32.indexOf(char);
+    if (index < 0) continue;
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+function totpAt(secret, step) {
+  const key = base32Decode(secret);
+  const counter = Buffer.alloc(8);
+  counter.writeUInt32BE(0, 0);
+  counter.writeUInt32BE(step, 4);
+  const digest = createHmac("sha1", key).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const code =
+    (((digest[offset] & 0x7f) << 24) |
+      (digest[offset + 1] << 16) |
+      (digest[offset + 2] << 8) |
+      digest[offset + 3]) %
+    1_000_000;
+  return String(code).padStart(6, "0");
+}
+/** Test a 6-digit code. Accepts one step of clock drift on each side. */
+export function verifyTotp(secret, code) {
+  const clean = text(code);
+  if (!secret || !/^\d{6}$/.test(clean)) return false;
+  const step = Math.floor(Date.now() / 30_000);
+  for (const drift of [-1, 0, 1]) {
+    const expected = totpAt(secret, step + drift);
+    if (timingSafeEqual(Buffer.from(expected), Buffer.from(clean))) return true;
+  }
+  return false;
+}
+export function currentTotp(secret, stepOffset = 0) {
+  return totpAt(secret, Math.floor(Date.now() / 30_000) + stepOffset);
+}
+
+const DANGEROUS_CONTENT = [
+  /<\s*script\b/i,
+  /<\s*iframe\b/i,
+  /<\s*object\b/i,
+  /<\s*embed\b/i,
+  /javascript\s*:/i,
+  /\son[a-z]+\s*=/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bsk-[A-Za-z0-9_-]{20,}/,
+  /\u0000/,
+];
+/** Returns a reason when uploaded text contains an unsafe thing. */
+export function scanUploadedText(content) {
+  const body = String(content ?? "");
+  for (const pattern of DANGEROUS_CONTENT) {
+    if (pattern.test(body)) {
+      return "The file contains script, active HTML or a private key. Remove it and upload again.";
+    }
+  }
+  return null;
+}
+
+const GIT_SECRET_PATTERNS = [
+  { name: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: "GitHub token", pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
+  { name: "OpenAI-style key", pattern: /\bsk-[A-Za-z0-9_-]{20,}/ },
+  { name: "AWS access key", pattern: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: "Slack token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}/ },
+  { name: "Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+];
+const SCAN_SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "coverage"]);
+/** Look for committed keys in a repository. Never returns the secret itself. */
+async function scanRepoForSecrets(root, limitFiles = 400) {
+  const findings = [];
+  let seen = 0;
+  async function walk(dir, depth) {
+    if (depth > 6 || seen >= limitFiles) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (seen >= limitFiles) return;
+      if (entry.isDirectory()) {
+        if (SCAN_SKIP_DIRS.has(entry.name)) continue;
+        await walk(join(dir, entry.name), depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (entry.name === ".env" || /\.(pem|key|p12|pfx)$/i.test(entry.name)) {
+        findings.push({ file: entry.name, kind: entry.name === ".env" ? "environment file" : "key file" });
+      }
+      const path = join(dir, entry.name);
+      let info;
+      try {
+        info = await stat(path);
+      } catch {
+        continue;
+      }
+      if (info.size > 1_000_000) continue;
+      seen += 1;
+      let body;
+      try {
+        body = await readFile(path, "utf8");
+      } catch {
+        continue;
+      }
+      for (const rule of GIT_SECRET_PATTERNS) {
+        if (rule.pattern.test(body)) {
+          const relative = path.slice(root.length + 1);
+          findings.push({ file: relative, kind: rule.name });
+          break;
+        }
+      }
+    }
+  }
+  await walk(root, 0);
+  return findings.slice(0, 20);
+}
+/** Search a repository for a saved key in plain text. */
+async function scanRepoForKey(root, plainKey) {
+  if (!plainKey || plainKey.length < 8) return null;
+  let checked = 0;
+  async function walk(dir, depth) {
+    if (depth > 5 || checked > 300) return null;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const entry of entries) {
+      if (checked > 300) return null;
+      if (entry.isDirectory()) {
+        if (SCAN_SKIP_DIRS.has(entry.name)) continue;
+        const hit = await walk(join(dir, entry.name), depth + 1);
+        if (hit) return hit;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const path = join(dir, entry.name);
+      let info;
+      try {
+        info = await stat(path);
+      } catch {
+        continue;
+      }
+      if (info.size > 500_000) continue;
+      checked += 1;
+      try {
+        const body = await readFile(path, "utf8");
+        if (body.includes(plainKey)) return path.slice(root.length + 1);
+      } catch {
+        // binary or unreadable file
+      }
+    }
+    return null;
+  }
+  return await walk(root, 0);
+}
+/** Hide the real home folder before a path goes to the browser. */
+function safePath(value) {
+  const home = homedir();
+  return String(value).split(home).join("~");
 }
 
 async function readBody(req, limitBytes = 4 * 1024 * 1024) {
@@ -1840,7 +2194,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       limits: {
         maxSwarmWorkers: MAX_SWARM_WORKERS,
         maxLoopWorkers: MAX_LOOP_WORKERS,
+        maxActiveSwarms: MAX_ACTIVE_SWARMS,
+        maxActiveLoops: MAX_ACTIVE_LOOPS,
+        maxLoopRunsPerDay: MAX_LOOP_RUNS_PER_DAY,
       },
+      alerts: state.alerts ?? { keyLeakAlerts: true, keyLimitAlerts: true },
       activity: state.activity.slice(0, 120),
       loops: [...loops.values()]
         .filter((loop) => loop.accountId === accountId)
@@ -1855,10 +2213,10 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         llmKeySet: settings?.llm_api_key_is_set === true,
       },
       paths: {
-        state: accountStateFile(accountId),
-        repos: repoRoot(),
-        skills: skillsRoot(),
-        skillLoadDirs: SKILL_LOAD_DIRS,
+        state: safePath(accountStateFile(accountId)),
+        repos: safePath(repoRoot()),
+        skills: safePath(skillsRoot()),
+        skillLoadDirs: SKILL_LOAD_DIRS.map(safePath),
       },
     };
   }
@@ -1879,24 +2237,37 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         .replace(/[^a-z0-9_-]+/g, "_")
         .replace(/^_+|_+$/g, "")
         .slice(0, 64) || `server_${installed.length}`;
+      let checkedUrl = null;
+      if (raw && typeof raw === "object" && typeof raw.url === "string") {
+        try {
+          checkedUrl = assertAllowedUrl(raw.url, { allowLocal: true }).toString();
+        } catch (cause) {
+          installed.push({ key: clean, ok: false, error: cause.message });
+          continue;
+        }
+      }
       const server =
         raw && typeof raw === "object" && typeof raw.command === "string"
           ? {
               transport: "stdio",
-              command: raw.command,
-              ...(Array.isArray(raw.args) ? { args: raw.args.map(String) } : {}),
+              command: raw.command.slice(0, 300),
+              ...(Array.isArray(raw.args) ? { args: raw.args.map(String).slice(0, 40) } : {}),
               ...(raw.env && typeof raw.env === "object" ? { env: raw.env } : {}),
-              ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+              ...(typeof raw.description === "string"
+                ? { description: raw.description.slice(0, 200) }
+                : {}),
             }
           : raw && typeof raw === "object" && typeof raw.url === "string"
             ? {
                 transport:
                   raw.transport === "sse" ? "sse" : raw.type === "sse" ? "sse" : "http",
-                url: raw.url,
+                url: checkedUrl,
                 ...(raw.headers && typeof raw.headers === "object"
                   ? { headers: raw.headers }
                   : {}),
-                ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+                ...(typeof raw.description === "string"
+                  ? { description: raw.description.slice(0, 200) }
+                  : {}),
               }
             : null;
       if (!server) {
@@ -1964,10 +2335,19 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       .replace(/^-+|-+$/g, "")
       .slice(0, 64);
     if (!name) throw new Error("Give the skill a name.");
-    const filename = text(payload?.filename) || "SKILL.md";
+    const rawFilename = text(payload?.filename) || "SKILL.md";
+    if (/[\\/]|\.\./.test(rawFilename)) throw new Error("The file name cannot contain a path.");
+    if (!/\.(md|markdown|txt|json|ya?ml)$/i.test(rawFilename)) {
+      throw new Error("Only text files are allowed for skills: .md, .txt, .json or .yaml.");
+    }
+    const filename = rawFilename;
     const raw = typeof payload?.content === "string" ? payload.content : "";
     if (!raw.trim()) throw new Error("The skill file is empty.");
-    if (raw.length > 2_000_000) throw new Error("The skill file is larger than 2 MB.");
+    if (Buffer.byteLength(raw, "utf8") > MAX_SKILL_BYTES) {
+      throw new Error("The skill file is larger than 512 KB.");
+    }
+    const unsafe = scanUploadedText(raw);
+    if (unsafe) throw new Error(unsafe);
     const content = ensureSkillFrontMatter(
       name,
       raw,
@@ -2043,7 +2423,18 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       name: account.name,
       provider: account.provider,
       createdAt: account.createdAt,
+      totpEnabled: account.totpEnabled === true,
     });
+    // Mutations must touch the record inside this store, so saveAccounts
+    // writes the change back to disk.
+    const signedInAccount = async () => {
+      const resolved = await resolveAccount(req);
+      const found = resolved
+        ? store.accounts.find((item) => item.id === resolved.id)
+        : null;
+      if (!found) throw new Error("Sign in first.");
+      return found;
+    };
     const issueToken = (account) => {
       const token = randomBytes(32).toString("hex");
       store.sessions.push({
@@ -2059,7 +2450,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
       if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
+      if (email.length > 254) throw new Error("That email address is too long.");
       if (passphrase.length < 8) throw new Error("Use at least 8 characters for the passphrase.");
+      if (passphrase.length > 200) throw new Error("That passphrase is too long.");
+      if (body.ageConfirmed !== true) {
+        throw new Error(`Confirm that you are ${MIN_AGE_YEARS} or older to create an account.`);
+      }
       if (store.accounts.some((account) => account.email === email)) {
         throw new Error("An account with this email already exists on this server. Sign in instead.");
       }
@@ -2067,10 +2463,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const account = {
         id: randomUUID(),
         email,
-        name: text(body.name) || email.split("@")[0],
+        name: (text(body.name) || email.split("@")[0]).slice(0, 80),
         provider: text(body.provider) || "email",
         salt,
         passHash: hashSecret(passphrase, salt),
+        ageConfirmedAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
       };
       store.accounts.push(account);
@@ -2083,18 +2480,154 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (pathname === "/evercode/api/accounts/login" && method === "POST") {
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
-      const account = store.accounts.find((item) => item.email === email);
-      if (!account) {
-        throw new Error("No account found for this email on this server. Create the account first.");
+      if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
+      const lock = loginFailures.get(email);
+      if (lock && lock.until > now) {
+        const minutes = Math.ceil((lock.until - now) / 60_000);
+        throw new Error(`Too many wrong passphrases. Try again in ${minutes} minute(s).`);
       }
+      const account = store.accounts.find((item) => item.email === email);
+      const failed = () => {
+        const current = loginFailures.get(email) ?? { count: 0, until: 0 };
+        current.count += 1;
+        if (current.count >= LOGIN_FAILURE_LIMIT) {
+          current.until = now + LOGIN_LOCK_MS;
+          current.count = 0;
+        }
+        loginFailures.set(email, current);
+        // Same answer for a missing account and a wrong passphrase.
+        throw new Error("The email or passphrase is wrong.");
+      };
+      if (!account) failed();
       const expected = Buffer.from(account.passHash, "hex");
       const given = Buffer.from(hashSecret(passphrase, account.salt), "hex");
       if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
-        throw new Error("That passphrase does not match this account.");
+        failed();
       }
+      if (account.totpEnabled) {
+        let secret = "";
+        try {
+          secret = await open(account.totpSecret);
+        } catch {
+          secret = "";
+        }
+        if (!verifyTotp(secret, body.totp)) {
+          throw new Error("Enter the 6-digit code from your authenticator app.");
+        }
+      }
+      loginFailures.delete(email);
       const token = issueToken(account);
       await saveAccounts(store);
       json(res, 200, { account: publicAccount(account), token });
+      return;
+    }
+
+    if (pathname === "/evercode/api/accounts/logout" && method === "POST") {
+      const token = text(req.headers["x-evercode-account-token"]);
+      if (token) {
+        const tokenHash = hashToken(token);
+        store.sessions = store.sessions.filter((item) => item.tokenHash !== tokenHash);
+        await saveAccounts(store);
+      }
+      json(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === "/evercode/api/accounts/2fa/setup" && method === "POST") {
+      const account = await signedInAccount();
+      if (account.totpEnabled) throw new Error("Two-factor sign-in is already on.");
+      const secret = base32Encode(randomBytes(20));
+      account.totpPending = await seal(secret);
+      await saveAccounts(store);
+      const label = encodeURIComponent(`smartoai.agents:${account.email}`);
+      json(res, 200, {
+        secret,
+        otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=smartoai.agents&algorithm=SHA1&digits=6&period=30`,
+      });
+      return;
+    }
+
+    if (pathname === "/evercode/api/accounts/2fa/enable" && method === "POST") {
+      const account = await signedInAccount();
+      if (!account.totpPending) throw new Error("Start the two-factor setup first.");
+      const secret = await open(account.totpPending);
+      if (!verifyTotp(secret, body.code)) {
+        throw new Error("That code is not valid. Check the time on your device and try again.");
+      }
+      account.totpSecret = account.totpPending;
+      account.totpEnabled = true;
+      delete account.totpPending;
+      await saveAccounts(store);
+      await appendActivity({
+        kind: "account",
+        title: "Two-factor sign-in turned on",
+        detail: account.email,
+        status: "done",
+      });
+      json(res, 200, { account: publicAccount(account) });
+      return;
+    }
+
+    if (pathname === "/evercode/api/accounts/2fa/disable" && method === "POST") {
+      const account = await signedInAccount();
+      let secret = "";
+      try {
+        secret = await open(account.totpSecret);
+      } catch {
+        secret = "";
+      }
+      if (!verifyTotp(secret, body.code)) {
+        throw new Error("Enter a current 6-digit code to turn two-factor off.");
+      }
+      account.totpEnabled = false;
+      delete account.totpSecret;
+      await saveAccounts(store);
+      json(res, 200, { account: publicAccount(account) });
+      return;
+    }
+
+    if (pathname === "/evercode/api/accounts/delete" && method === "POST") {
+      const account = await signedInAccount();
+      if (account.provider === "guest") {
+        store.accounts = store.accounts.filter((item) => item.id !== account.id);
+      } else {
+        const passHash = hashSecret(String(body.passphrase ?? ""), account.salt);
+        const expected = Buffer.from(account.passHash, "hex");
+        const given = Buffer.from(passHash, "hex");
+        if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+          throw new Error("The passphrase does not match. Nothing was deleted.");
+        }
+      }
+      if (account.totpEnabled) {
+        let secret = "";
+        try {
+          secret = await open(account.totpSecret);
+        } catch {
+          secret = "";
+        }
+        if (!verifyTotp(secret, body.totp)) {
+          throw new Error("Enter the 6-digit code from your authenticator app.");
+        }
+      }
+      store.accounts = store.accounts.filter((item) => item.id !== account.id);
+      store.sessions = store.sessions.filter((item) => item.accountId !== account.id);
+      await saveAccounts(store);
+      stateCache.delete(account.id);
+      for (const [id, loop] of loops) {
+        if (loop.accountId === account.id) {
+          if (loop.timer) clearInterval(loop.timer);
+          loops.delete(id);
+        }
+      }
+      for (const [id, run] of swarmRuns) {
+        if (run.accountId === account.id) swarmRuns.delete(id);
+      }
+      // Remove this account's files: vault, repos and skills.
+      await rm(join(ACCOUNTS_DIR, account.id), { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+      await rm(accountStateFile(account.id), { force: true }).catch(() => undefined);
+      json(res, 200, { deleted: true });
       return;
     }
 
@@ -2168,8 +2701,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     // The landing page reads the real rating totals before sign-in. It is a
     // public count of real ratings, nothing private.
     if (pathname === "/evercode/api/ratings" && method === "GET") {
+      if (!enforceRate(res, `ratings:${clientIp(req)}`, 240, 60_000)) return;
       const state = await loadState();
-      json(res, 200, ratingSummary(state.ratings));
+      json(res, 200, ratingSummary(state.ratings), { "cache-control": "public, max-age=15" });
       return;
     }
 
@@ -2222,7 +2756,31 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       return;
     }
 
+    if (pathname === "/evercode/api/alerts" && method === "GET") {
+      const state = await loadState();
+      json(res, 200, {
+        settings: state.alerts ?? { keyLeakAlerts: true, keyLimitAlerts: true },
+        alerts: state.activity.filter((item) => item.kind === "alert").slice(0, 30),
+      });
+      return;
+    }
+
+    if (pathname === "/evercode/api/alerts" && method === "POST") {
+      const body = await readJson(req);
+      const state = await loadState();
+      const current = { keyLeakAlerts: true, keyLimitAlerts: true, ...(state.alerts ?? {}) };
+      if (typeof body.keyLeakAlerts === "boolean") current.keyLeakAlerts = body.keyLeakAlerts;
+      if (typeof body.keyLimitAlerts === "boolean") current.keyLimitAlerts = body.keyLimitAlerts;
+      state.alerts = current;
+      await saveState(state);
+      json(res, 200, { settings: current });
+      return;
+    }
+
     if (pathname === "/evercode/api/keys" && method === "POST") {
+      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+        return;
+      }
       const body = await readJson(req);
       const providerId = text(body.provider);
       const entry = PROVIDER_CATALOG.find((item) => item.id === providerId);
@@ -2231,15 +2789,39 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const apiKey = text(body.apiKey) || (entry.local ? "local" : "");
       if (!apiKey) throw new Error("The key is empty.");
       if (apiKey.length > 500) throw new Error("That key is too long.");
+      if (/[\u0000-\u001f]/.test(apiKey)) throw new Error("The key has control characters in it.");
 
       const baseUrl = text(body.baseUrl) || entry.baseUrl;
       const model = text(body.model) || entry.model;
+      // SSRF guard: the server never fetches an arbitrary private address.
+      // Local provider entries may point at localhost; custom URLs may not.
+      if (baseUrl) {
+        assertAllowedUrl(baseUrl, { allowLocal: entry.local === true });
+      }
+      if (model.length > 200) throw new Error("That model name is too long.");
       const health = await probeProvider({
         id: entry.id,
         apiKey,
         baseUrl,
         model,
       });
+      const labelForAlert = text(body.label) || entry.label;
+      if (!health.ok && /\b(401|403|429)\b/.test(health.detail)) {
+        await recordAlert({
+          kind: "keyLimit",
+          title: `API key alert: ${labelForAlert}`,
+          detail: `The provider rejected the key or its limit is used up. Reason: ${health.detail.slice(0, 200)}`,
+        });
+      }
+      // Leak check: is this key already sitting in plain text in a repo?
+      const leakedAt = await scanRepoForKey(repoRoot(), apiKey);
+      if (leakedAt) {
+        await recordAlert({
+          kind: "keyLeak",
+          title: `API key leak warning: ${labelForAlert}`,
+          detail: `This key is in plain text in ${leakedAt}. Rotate the key now and remove it from the code.`,
+        });
+      }
 
       const state = await loadState();
       state.providers = state.providers.filter(
@@ -2343,6 +2925,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/mcp/upload" && method === "POST") {
+      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+        return;
+      }
       const body = await readJson(req);
       json(res, 200, await handleMcpUpload(body));
       return;
@@ -2389,6 +2974,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/skills" && method === "POST") {
+      if (!enforceRate(res, `upload:${currentAccount()}`, UPLOAD_RATE_LIMIT, UPLOAD_RATE_WINDOW_MS)) {
+        return;
+      }
       const body = await readJson(req);
       json(res, 200, await handleSkillsUpload(body));
       return;
@@ -2421,13 +3009,27 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         branch: text(body.branch) || "main",
       });
       const head = await repoHead(result.path);
+      // Git key check: look for committed secrets and warn. Never echo them.
+      const findings = await scanRepoForSecrets(result.path);
+      if (findings.length > 0) {
+        await appendActivity({
+          kind: "alert",
+          alertKind: "repoSecret",
+          title: `Git secret warning: ${body.repo}`,
+          detail: `Found ${findings.length} file(s) that may hold keys: ${findings
+            .slice(0, 5)
+            .map((item) => `${item.file} (${item.kind})`)
+            .join(", ")}. Rotate any real key and add these files to .gitignore.`,
+          status: "warning",
+        });
+      }
       await appendActivity({
         kind: "git",
         title: `${result.cloned ? "Cloned" : "Updated"} ${body.repo}`,
-        detail: `${head.files} files · ${head.commit?.slice(0, 8) ?? "no commits"} · ${result.path}`,
+        detail: `${head.files} files · ${head.commit?.slice(0, 8) ?? "no commits"} · ${safePath(result.path)}`,
         status: "done",
       });
-      json(res, 200, { ...result, ...head });
+      json(res, 200, { ...result, path: safePath(result.path), ...head, secretFindings: findings });
       return;
     }
 
@@ -2474,9 +3076,20 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/swarm" && method === "POST") {
+      if (!enforceRate(res, `ai:${currentAccount()}`, AI_RATE_LIMIT, AI_RATE_WINDOW_MS)) return;
       const body = await readJson(req);
       const goal = text(body.goal);
       if (goal.length < 4) throw new Error("Write the goal first.");
+      if (goal.length > 8000) throw new Error("That goal is too long. Keep it under 8000 characters.");
+      // Cost guard: limit how many paid swarms run at the same time.
+      const active = [...swarmRuns.values()].filter(
+        (run) => (run.accountId ?? ROOT_ACCOUNT) === currentAccount() && run.status === "running",
+      );
+      if (active.length >= MAX_ACTIVE_SWARMS) {
+        throw new Error(
+          `You already have ${active.length} running swarm(s). Wait for one to finish or stop it first.`,
+        );
+      }
       const run = await startSwarm({
         backendUrl,
         sessionKey,
@@ -2511,9 +3124,17 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/loops" && method === "POST") {
+      if (!enforceRate(res, `ai:${currentAccount()}`, AI_RATE_LIMIT, AI_RATE_WINDOW_MS)) return;
       const body = await readJson(req);
       const goal = text(body.goal);
       if (goal.length < 4) throw new Error("Write the standing goal first.");
+      if (goal.length > 8000) throw new Error("That goal is too long. Keep it under 8000 characters.");
+      const mine = [...loops.values()].filter(
+        (item) => item.accountId === currentAccount() && item.status === "active",
+      );
+      if (mine.length >= MAX_ACTIVE_LOOPS) {
+        throw new Error(`You can run ${MAX_ACTIVE_LOOPS} standing loops at once. Stop one first.`);
+      }
       const intervalMinutes = Math.max(
         LOOP_MIN_INTERVAL_MINUTES,
         Math.min(24 * 60, Number(body.intervalMinutes) || 30),
@@ -2661,6 +3282,17 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         await accountStore.run(ROOT_ACCOUNT, () => handleRoute(pathname, req, res, url));
         return true;
       }
+      // Sign-up and sign-in are limited hard per IP address.
+      if (pathname.startsWith("/evercode/api/accounts/") && method === "POST") {
+        if (
+          !["/logout", "/2fa/setup", "/2fa/enable", "/2fa/disable", "/delete"].some((suffix) =>
+            pathname.endsWith(suffix),
+          ) &&
+          !enforceRate(res, `auth:${clientIp(req)}`, AUTH_RATE_LIMIT, AUTH_RATE_WINDOW_MS)
+        ) {
+          return true;
+        }
+      }
       if (!(await authorized(req))) {
         json(res, 401, { error: "Missing or wrong session key for this server." });
         return true;
@@ -2673,6 +3305,13 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const account = await resolveAccount(req);
       if (!account) {
         json(res, 401, { error: "Sign in to your smartoai.agents account to continue." });
+        return true;
+      }
+      // General API limit per IP and per account. The ratings GET is public.
+      if (
+        !enforceRate(res, `api:${clientIp(req)}`, API_RATE_LIMIT, API_RATE_WINDOW_MS) ||
+        !enforceRate(res, `acct:${account.id}`, API_RATE_LIMIT, API_RATE_WINDOW_MS)
+      ) {
         return true;
       }
       // Every other call runs inside this account's own context, so a key,

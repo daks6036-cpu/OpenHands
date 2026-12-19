@@ -67,17 +67,17 @@ export function HomeCommandCenter() {
           <div className="flex min-w-0 items-end gap-2">
             <Mascot size={72} simple className="hidden shrink-0 sm:block" />
             <div className="min-w-0">
-            <p className="home-live-badge">
-              <span className="home-live-dot" aria-hidden="true" />
-              {t(I18nKey.HOME$COMMAND_ALWAYS_ON)}
-            </p>
-            <h2 className="mt-2 text-lg font-semibold text-foreground">
-              {t(I18nKey.HOME$COMMAND_TITLE)}
-            </h2>
-            <p className="mt-1 max-w-xl text-sm leading-relaxed text-tertiary-light">
-              {t(I18nKey.HOME$COMMAND_BODY)}
-            </p>
-            <RatingSummaryBlock compact className="mt-2" />
+              <p className="home-live-badge">
+                <span className="home-live-dot" aria-hidden="true" />
+                {t(I18nKey.HOME$COMMAND_ALWAYS_ON)}
+              </p>
+              <h2 className="mt-2 text-lg font-semibold text-foreground">
+                {t(I18nKey.HOME$COMMAND_TITLE)}
+              </h2>
+              <p className="mt-1 max-w-xl text-sm leading-relaxed text-tertiary-light">
+                {t(I18nKey.HOME$COMMAND_BODY)}
+              </p>
+              <RatingSummaryBlock compact className="mt-2" />
             </div>
           </div>
           <button

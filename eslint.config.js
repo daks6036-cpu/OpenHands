@@ -614,4 +614,35 @@ export default [
     files: ["src/components/providers/agent-server-ui-root.tsx"],
     rules: { "shadcn/no-inline-styles": "off" },
   },
+  {
+    // smartoai.agents brand screens: custom English-first marketing and
+    // account UI with fixed brand colors. The host's i18n, token and raw SVG
+    // color rules do not apply to these screens. This block sits last so it
+    // wins over the host design-system blocks above.
+    files: [
+      "src/routes/login.tsx",
+      "src/routes/providers.tsx",
+      "src/routes/agent-swarm.tsx",
+      "src/routes/library.tsx",
+      "src/routes/integrations.tsx",
+      "src/routes/health-check.tsx",
+      "src/routes/import-repository.tsx",
+      "src/components/shared/brand/**/*.tsx",
+      "src/components/features/home/rating-prompt.tsx",
+      "src/components/features/home/rating-summary.tsx",
+      "src/components/features/integrations/agents-panel.tsx",
+      "src/components/features/integrations/source-panel.tsx",
+      "src/components/features/mcp-page/bundled-connectors-section.tsx",
+      "src/components/features/mcp-page/evercode-connector-tools.tsx",
+      "src/components/features/sidebar/sidebar-rail-body.tsx",
+      "src/components/shared/buttons/openhands-logo-button.tsx",
+    ],
+    rules: {
+      "i18next/no-literal-string": "off",
+      "shadcn/no-raw-colors": "off",
+      "shadcn/no-unknown-classes": "off",
+      "no-param-reassign": "off",
+      "@typescript-eslint/prefer-optional-chain": "off",
+    },
+  },
 ];

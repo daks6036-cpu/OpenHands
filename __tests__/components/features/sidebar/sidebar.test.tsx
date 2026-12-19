@@ -61,6 +61,11 @@ vi.mock("#/hooks/query/use-config", () => ({
   useConfig: () => ({ data: { feature_flags: {} } }),
 }));
 
+// The automation links stay hidden until the health check answers ok.
+vi.mock("#/hooks/query/use-automation-health", () => ({
+  useAutomationHealth: () => ({ data: { status: "ok" } }),
+}));
+
 vi.mock("#/hooks/query/use-settings", () => ({
   useSettings: () => ({
     data: { email_verified: true },

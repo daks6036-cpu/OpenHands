@@ -55,7 +55,9 @@ export default function ProvidersPage() {
       setState(await getControlPlaneState());
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not read the vault.");
+      setError(
+        cause instanceof Error ? cause.message : "Could not read the vault.",
+      );
     } finally {
       setLoading(false);
     }
@@ -87,7 +89,9 @@ export default function ProvidersPage() {
       setSaveNote(result.health.detail);
       await refresh();
     } catch (cause) {
-      setSaveNote(cause instanceof Error ? cause.message : "The key was not saved.");
+      setSaveNote(
+        cause instanceof Error ? cause.message : "The key was not saved.",
+      );
     } finally {
       setSaving(false);
     }
@@ -139,14 +143,19 @@ export default function ProvidersPage() {
   return (
     <div className="ec-surface custom-scrollbar-always h-full overflow-y-auto">
       <div className="ec-page relative mx-auto max-w-6xl px-6 py-10 lg:px-10">
-        <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          className="ec-grid pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        />
 
         <header className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <BrandMark size={30} />
             <div>
               <p className="ec-label">Providers</p>
-              <h1 className="text-lg font-semibold tracking-tight">Keys and model routing</h1>
+              <h1 className="text-lg font-semibold tracking-tight">
+                Keys and model routing
+              </h1>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -163,7 +172,11 @@ export default function ProvidersPage() {
               className="ec-button ec-button-primary h-9 px-3 text-xs"
               data-testid="providers-route"
             >
-              {routing ? <Loader2 className="size-3.5 animate-spin" /> : <Zap className="size-3.5" />}
+              {routing ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Zap className="size-3.5" />
+              )}
               Pick a working model
             </button>
             <button
@@ -171,7 +184,10 @@ export default function ProvidersPage() {
               onClick={() => void refresh()}
               className="ec-button h-9 px-3 text-xs"
             >
-              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+              <RefreshCw
+                className={`size-3.5 ${loading ? "animate-spin" : ""}`}
+              />{" "}
+              Refresh
             </button>
           </div>
         </header>
@@ -193,8 +209,8 @@ export default function ProvidersPage() {
             </div>
             <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
               The key is checked against the provider before it is stored, then
-              sealed with AES-256-GCM in your account's own vault. The browser
-              never gets it back, and no other account can read, use or
+              sealed with AES-256-GCM in your account&apos;s own vault. The
+              browser never gets it back, and no other account can read, use or
               overwrite it. A localhost model server needs no real key.
             </p>
 
@@ -216,23 +232,26 @@ export default function ProvidersPage() {
               </label>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="ec-label mr-1">No key? Use a local server</span>
-                {(state?.localProviders ?? catalog.filter((entry) => entry.local)).map(
-                  (entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => {
-                        setProvider(entry.id);
-                        setBaseUrl("");
-                      }}
-                      data-testid={`providers-local-${entry.id}`}
-                      className={`ec-chip ${provider === entry.id ? "ec-chip-acid" : ""}`}
-                    >
-                      {entry.label.replace(" (localhost)", "")}
-                    </button>
-                  ),
-                )}
+                <span className="ec-label mr-1">
+                  No key? Use a local server
+                </span>
+                {(
+                  state?.localProviders ??
+                  catalog.filter((entry) => entry.local)
+                ).map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => {
+                      setProvider(entry.id);
+                      setBaseUrl("");
+                    }}
+                    data-testid={`providers-local-${entry.id}`}
+                    className={`ec-chip ${provider === entry.id ? "ec-chip-acid" : ""}`}
+                  >
+                    {entry.label.replace(" (localhost)", "")}
+                  </button>
+                ))}
               </div>
 
               <label className="flex flex-col gap-1.5">
@@ -310,12 +329,20 @@ export default function ProvidersPage() {
               <button
                 type="button"
                 onClick={() => void saveKey()}
-                disabled={saving || (apiKey.trim().length < 4 && !selected?.local)}
+                disabled={
+                  saving || (apiKey.trim().length < 4 && !selected?.local)
+                }
                 className="ec-button ec-button-primary mt-1 self-start"
                 data-testid="providers-save"
               >
-                {saving ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-                {selected?.local ? "Check and add local server" : "Check and save"}
+                {saving ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="size-4" />
+                )}
+                {selected?.local
+                  ? "Check and add local server"
+                  : "Check and save"}
               </button>
 
               {saveNote ? (
@@ -331,7 +358,9 @@ export default function ProvidersPage() {
               <div className="flex items-center gap-2">
                 <Cpu className="size-4 text-[color:var(--ec-bone-dim)]" />
                 <p className="text-sm font-semibold">Fallback order</p>
-                <span className={`ec-chip ml-auto ${state?.agent.llmKeySet ? "ec-chip-acid" : ""}`}>
+                <span
+                  className={`ec-chip ml-auto ${state?.agent.llmKeySet ? "ec-chip-acid" : ""}`}
+                >
                   {state?.agent.online
                     ? state.agent.llmKeySet
                       ? "agent has a model"
@@ -353,15 +382,20 @@ export default function ProvidersPage() {
               {attempts?.length ? (
                 <ul className="mt-3 flex flex-col gap-1.5">
                   {attempts.map((attempt) => (
-                    <li key={attempt.id} className="flex items-start gap-2 text-[12.5px]">
+                    <li
+                      key={attempt.id}
+                      className="flex items-start gap-2 text-[12.5px]"
+                    >
                       {attempt.ok ? (
                         <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-[color:var(--ec-ok)]" />
                       ) : (
                         <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-[color:var(--ec-bad)]" />
                       )}
                       <span className="min-w-0 break-words text-[color:var(--ec-bone-dim)]">
-                        <span className="text-[color:var(--ec-bone)]">{attempt.label}</span> ·{" "}
-                        {attempt.detail}
+                        <span className="text-[color:var(--ec-bone)]">
+                          {attempt.label}
+                        </span>{" "}
+                        · {attempt.detail}
                       </span>
                     </li>
                   ))}
@@ -376,7 +410,7 @@ export default function ProvidersPage() {
               </p>
               <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                 One private file per account, mode 0600, sealed with a key that
-                only this account's vault can derive. Keys are not in the
+                only this account&apos;s vault can derive. Keys are not in the
                 browser, not in the repo and not in a prompt. This account can
                 add many keys; another account sees none of them.
               </p>
@@ -392,7 +426,9 @@ export default function ProvidersPage() {
           </div>
 
           {loading ? (
-            <p className="mt-4 text-sm text-[color:var(--ec-bone-faint)]">Reading the vault…</p>
+            <p className="mt-4 text-sm text-[color:var(--ec-bone-faint)]">
+              Reading the vault…
+            </p>
           ) : state?.providers.length ? (
             <div className="mt-4 grid gap-3">
               {state.providers.map((stored) => (
@@ -403,7 +439,9 @@ export default function ProvidersPage() {
                 >
                   <span
                     className={`size-2 rounded-full ${
-                      stored.health.ok ? "bg-[color:var(--ec-ok)]" : "bg-[color:var(--ec-bad)]"
+                      stored.health.ok
+                        ? "bg-[color:var(--ec-ok)]"
+                        : "bg-[color:var(--ec-bad)]"
                     }`}
                   />
                   <div className="min-w-0 flex-1">

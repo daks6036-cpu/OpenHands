@@ -1,4 +1,5 @@
 import { readEnv } from "#/utils/brand";
+import { randomUUID } from "#/utils/random-uuid";
 
 /**
  * Google sign-in for a single-page app: the OAuth implicit flow returns an
@@ -10,7 +11,8 @@ import { readEnv } from "#/utils/brand";
  */
 
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
-const GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v3/userinfo";
+const GOOGLE_USERINFO_ENDPOINT =
+  "https://www.googleapis.com/oauth2/v3/userinfo";
 const GOOGLE_STATE_KEY = "evercode.oauth.state";
 
 export interface OAuthProfile {
@@ -36,7 +38,7 @@ export function getAppleClientId(): string | null {
 export function startGoogleSignIn(): void {
   const clientId = getGoogleClientId();
   if (!clientId) throw new Error("Google sign-in is not set up on this host.");
-  const state = crypto.randomUUID();
+  const state = randomUUID();
   window.sessionStorage.setItem(GOOGLE_STATE_KEY, state);
   const redirectUri = `${window.location.origin}/login`;
   const params = new URLSearchParams({

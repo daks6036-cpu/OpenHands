@@ -24,8 +24,13 @@ export function FoundationCredit({
       } ${className}`}
     >
       <div className="flex items-center gap-2">
-        <Scale className="size-3.5 text-[color:var(--ec-acid)]" aria-hidden="true" />
-        <p className="ec-label !text-[color:var(--ec-bone-dim)]">Open foundation</p>
+        <Scale
+          className="size-3.5 text-[color:var(--ec-acid)]"
+          aria-hidden="true"
+        />
+        <p className="ec-label !text-[color:var(--ec-bone-dim)]">
+          Open foundation
+        </p>
         <span className="ec-chip ml-auto !px-2 !py-0.5 text-[10px]">MIT</span>
       </div>
       <p className="mt-2 text-[12.5px] leading-relaxed text-[color:var(--ec-bone-dim)]">
@@ -45,9 +50,10 @@ export function FoundationCredit({
           </>
         ) : (
           <>
-            smartoai.agents stands on the OpenHands project. OpenHands is free software
-            released under the MIT License; this site keeps the open-source
-            foundation and adds the always-on agent layer on top of it.
+            smartoai.agents stands on the OpenHands project. OpenHands is free
+            software released under the MIT License; this site keeps the
+            open-source foundation and adds the always-on agent layer on top of
+            it.
           </>
         )}
       </p>

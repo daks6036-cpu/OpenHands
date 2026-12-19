@@ -48,7 +48,9 @@ export function AgentsPanel() {
       setAgents(detected.agents);
       setSkills(state.skills);
     } catch (cause) {
-      setNote(cause instanceof Error ? cause.message : "Could not read the server.");
+      setNote(
+        cause instanceof Error ? cause.message : "Could not read the server.",
+      );
       setAgents([]);
     }
   };
@@ -64,9 +66,13 @@ export function AgentsPanel() {
       const content = await file.text();
       const name =
         skillName.trim() ||
-        file.name.replace(/\.(md|markdown|txt|json)$/i, "").replace(/\s+/g, "-");
+        file.name
+          .replace(/\.(md|markdown|txt|json)$/i, "")
+          .replace(/\s+/g, "-");
       const result = await uploadSkill({ name, filename: file.name, content });
-      const dirs = result.installed.filter((item) => item.ok).map((item) => item.dir);
+      const dirs = result.installed
+        .filter((item) => item.ok)
+        .map((item) => item.dir);
       setNote(
         `Installed ${result.skill.name} in ${dirs.length} skill folder${dirs.length === 1 ? "" : "s"}. ${
           result.skill.agentSeesSkill
@@ -77,7 +83,9 @@ export function AgentsPanel() {
       setSkillName("");
       await refresh();
     } catch (cause) {
-      setNote(cause instanceof Error ? cause.message : "The skill was not saved.");
+      setNote(
+        cause instanceof Error ? cause.message : "The skill was not saved.",
+      );
     } finally {
       setBusy(false);
     }
@@ -88,7 +96,9 @@ export function AgentsPanel() {
       <section className="ec-panel ec-tick p-6">
         <div className="flex items-center gap-2">
           <Bot className="size-4 text-[color:var(--ec-acid)]" />
-          <h2 className="text-base font-semibold">Other agents on this machine</h2>
+          <h2 className="text-base font-semibold">
+            Other agents on this machine
+          </h2>
         </div>
         <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
           The server checks for coding-agent CLIs. This is a real check: a name
@@ -120,7 +130,10 @@ export function AgentsPanel() {
                     {agent.command} · {agent.version || "found"}
                   </p>
                 </div>
-                <Link to="/settings/agent" className="ec-button h-8 px-2.5 text-[11px]">
+                <Link
+                  to="/settings/agent"
+                  className="ec-button h-8 px-2.5 text-[11px]"
+                >
                   Configure
                 </Link>
               </div>
@@ -136,7 +149,10 @@ export function AgentsPanel() {
           backend: add its URL and key in the backend picker. That is how an
           external agent joins this app without a custom plugin.
         </p>
-        <Link to="/settings/runtime" className="ec-button mt-3 h-9 px-3 text-xs">
+        <Link
+          to="/settings/runtime"
+          className="ec-button mt-3 h-9 px-3 text-xs"
+        >
           Runtime settings
         </Link>
       </section>
@@ -147,10 +163,10 @@ export function AgentsPanel() {
             <FileCode2 className="size-4 text-[color:var(--ec-bone-dim)]" />
             <p className="text-sm font-semibold">Add a skill</p>
           </div>
-                              <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+          <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
             A skill is a Markdown file that tells the agent how to do a task.
-            The server writes it into the folders the Agent Server reads
-            (<span className="ec-mono">~/.agents/skills</span> and the
+            The server writes it into the folders the Agent Server reads (
+            <span className="ec-mono">~/.agents/skills</span> and the
             persistence folder). It stays after you close the tab.
           </p>
           <input
@@ -167,7 +183,11 @@ export function AgentsPanel() {
               className="ec-button ec-button-primary h-9 px-3 text-xs"
               data-testid="skill-upload"
             >
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+              {busy ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
               Upload SKILL.md
             </button>
             <Link to="/skills" className="ec-button h-9 px-3 text-xs">

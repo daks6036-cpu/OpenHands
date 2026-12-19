@@ -53,6 +53,9 @@ import { useFactoryContext } from "#/hooks/use-factory-context";
 import { CanvasExtensionIcon } from "#/components/features/canvas-extensions/canvas-extension-icon";
 import type { Backend } from "#/api/backend-registry/types";
 import { useProjectsEnabled } from "#/hooks/query/use-projects";
+import { useAutomationHealth } from "#/hooks/query/use-automation-health";
+import { signOut } from "#/utils/local-vault";
+import { logoutAccount } from "#/utils/control-plane";
 import { useProjectView } from "#/hooks/query/use-conversation-project";
 import { NEW_PROJECT_PATH, PROJECTS_PATH } from "#/utils/project-paths";
 import { useNavigation } from "#/context/navigation-context";
@@ -115,6 +118,10 @@ export function SidebarRailBody({
   const { isPinnedRoute, togglePinnedRoute } = usePinnedHomeRoute();
   const [backendMenuOpen, setBackendMenuOpen] = React.useState(false);
   const { isSupported: isFactoriesSupported } = useFactoriesSupported();
+  // Automations stay hidden until the automation service answers a health check.
+  const automationHealth = useAutomationHealth();
+  const automationReady =
+    hasAutomationInterface() && automationHealth.data?.status === "ok";
   // Setup and detail pages opened from a factory keep Factories selected.
   const inFactoryFlow = useFactoryContext() !== null && isFactoriesSupported;
 
@@ -169,7 +176,7 @@ export function SidebarRailBody({
               className={cn(SIDEBAR_ICON_SLOT_CLASS, "overflow-visible")}
             />
             {!collapsed ? (
-              <span className="ml-2 shrink-0 text-[13px] font-semibold tracking-tight text-contrast">
+              <span className="ml-2 shrink-0 text-xs-plus font-semibold tracking-tight text-contrast">
                 smartoai.agents
               </span>
             ) : null}
@@ -287,7 +294,7 @@ export function SidebarRailBody({
             />
             {/* The interface manifest owns this entry's label, so an absent
               manifest leaves the rail without it rather than with host copy. */}
-            {hasAutomationInterface() && (
+            {automationReady && (
               <SidebarNavLink
                 to={automationListPath()}
                 label={getInterfaceCopy().sidebarLabel}
@@ -315,7 +322,7 @@ export function SidebarRailBody({
                 }}
               />
             )}
-            {hasAutomationInterface() && isFactoriesSupported && (
+            {automationReady && isFactoriesSupported && (
               <SidebarNavLink
                 to={FACTORIES_PATH}
                 label={t(I18nKey.FACTORIES$NAV_LABEL)}
@@ -481,6 +488,18 @@ export function SidebarRailBody({
               "-ml-2.5 sidebar-section-bleed-width border-t border-border pt-2 px-2.5",
             )}
           >
+            <button
+              type="button"
+              data-testid="sidebar-sign-out"
+              className="ec-button w-full justify-center bg-transparent"
+              onClick={() => {
+                void logoutAccount().catch(() => undefined);
+                signOut();
+                navigate("/login", { replace: true });
+              }}
+            >
+              Sign out
+            </button>
             <AgentCanvasVersionTile hideWhenUpToDate />
             <BackendSelector
               sidebarCollapsed={collapsed}

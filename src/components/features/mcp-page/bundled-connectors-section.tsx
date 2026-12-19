@@ -148,7 +148,9 @@ export function BundledConnectorsSection({
                 <button
                   type="button"
                   aria-label={
-                    installed ? `${connector.name} added` : `Add ${connector.name}`
+                    installed
+                      ? `${connector.name} added`
+                      : `Add ${connector.name}`
                   }
                   data-testid={`mcp-bundled-add-${connector.key}`}
                   disabled={installed || isAddingAll || busyKey !== null}

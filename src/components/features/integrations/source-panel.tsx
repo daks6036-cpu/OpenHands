@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   ArrowRight,
@@ -176,7 +176,11 @@ export function SourcePanel() {
               className="ec-button ec-button-primary"
               data-testid="source-clone"
             >
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <FolderGit2 className="size-4" />}
+              {busy ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <FolderGit2 className="size-4" />
+              )}
               Clone on the server
             </button>
             <button
@@ -203,8 +207,8 @@ export function SourcePanel() {
             <div className="rounded-lg border border-[color:var(--ec-line)] bg-black/30 px-3 py-3">
               <p className="flex items-center gap-2 text-[13px]">
                 <CheckCircle2 className="size-3.5 text-[color:var(--ec-ok)]" />
-                {cloned.cloned ? "Cloned" : "Updated"}{" "}
-                {cloned.source} · {cloned.files} files
+                {cloned.cloned ? "Cloned" : "Updated"} {cloned.source} ·{" "}
+                {cloned.files} files
               </p>
               <p className="ec-mono mt-1 break-all text-[11px] text-[color:var(--ec-bone-faint)]">
                 {cloned.path} · {cloned.commit?.slice(0, 8) ?? "no commits"}{" "}
@@ -245,9 +249,12 @@ export function SourcePanel() {
                   className="flex flex-wrap items-center gap-2 rounded-lg border border-[color:var(--ec-line)] bg-black/25 px-3 py-2"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[12.5px]">{row.name.replace("__", "/")}</p>
+                    <p className="truncate text-[12.5px]">
+                      {row.name.replace("__", "/")}
+                    </p>
                     <p className="ec-mono truncate text-[10.5px] text-[color:var(--ec-bone-faint)]">
-                      {row.head?.commit?.slice(0, 8) ?? "no commit"} · {row.head?.files ?? 0} files
+                      {row.head?.commit?.slice(0, 8) ?? "no commit"} ·{" "}
+                      {row.head?.files ?? 0} files
                     </p>
                   </div>
                   <button
@@ -256,7 +263,9 @@ export function SourcePanel() {
                     disabled={pushing}
                     className="ec-button h-8 px-2.5 text-[11px]"
                   >
-                    {pushing ? <Loader2 className="size-3 animate-spin" /> : null}
+                    {pushing ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : null}
                     Push
                   </button>
                 </li>

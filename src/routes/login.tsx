@@ -122,7 +122,9 @@ function StepDots({ step }: { step: Step }) {
         return (
           <span key={value} className="flex items-center gap-2">
             {index > 0 ? (
-              <span className={`ec-step-line ${past || active ? "ec-step-line-on" : ""}`} />
+              <span
+                className={`ec-step-line ${past || active ? "ec-step-line-on" : ""}`}
+              />
             ) : null}
             <span
               className={`flex items-center gap-1.5 ${
@@ -154,6 +156,8 @@ export default function LoginPage() {
   const [email, setEmail] = useState(() => getAccount()?.email ?? "");
   const [name, setName] = useState(getAccount()?.name ?? "");
   const [passphrase, setPassphrase] = useState("");
+  const [ageOk, setAgeOk] = useState(false);
+  const [totp, setTotp] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -178,8 +182,8 @@ export default function LoginPage() {
   const [customArgs, setCustomArgs] = useState("");
   const [customUrl, setCustomUrl] = useState("");
 
-  const googleClientId = useMemo(getGoogleClientId, []);
-  const appleClientId = useMemo(getAppleClientId, []);
+  const googleClientId = useMemo(() => getGoogleClientId(), []);
+  const appleClientId = useMemo(() => getAppleClientId(), []);
   const returning = useMemo(() => hasVault(), []);
 
   const loadServer = async () => {
@@ -221,12 +225,19 @@ export default function LoginPage() {
           deviceKey: getDeviceKey(),
         });
         setAccountToken(result.token);
-        createSession({ ...account, email: profile.email, name: profile.name, provider: "google" });
+        createSession({
+          ...account,
+          email: profile.email,
+          name: profile.name,
+          provider: "google",
+        });
         setStep("api-key");
       })
       .catch((cause: unknown) => {
         if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : "Google sign-in failed.");
+        setError(
+          cause instanceof Error ? cause.message : "Google sign-in failed.",
+        );
       });
     return () => {
       cancelled = true;
@@ -242,7 +253,9 @@ export default function LoginPage() {
     try {
       startGoogleSignIn();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Google sign-in failed.");
+      setError(
+        cause instanceof Error ? cause.message : "Google sign-in failed.",
+      );
     }
   };
 
@@ -252,7 +265,9 @@ export default function LoginPage() {
       setOauthSetup("apple");
       return;
     }
-    setNotice("Apple sign-in is configured. Finish the server-side handshake in your deployment.");
+    setNotice(
+      "Apple sign-in is configured. Finish the server-side handshake in your deployment.",
+    );
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -262,11 +277,17 @@ export default function LoginPage() {
     const cleanEmail = email.trim().toLowerCase();
     const signingIn = mode === "sign-in" || returning;
     if (!cleanEmail) {
-      setError("Enter your email to continue. The email field cannot be empty.");
+      setError(
+        "Enter your email to continue. The email field cannot be empty.",
+      );
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError("Enter a valid email address, for example you@company.com.");
+      return;
+    }
+    if (!signingIn && !ageOk) {
+      setError("Confirm that you are 13 or older to create an account.");
       return;
     }
     setBusy(true);
@@ -281,33 +302,45 @@ export default function LoginPage() {
         };
         let token = "";
         try {
-          const result = await loginAccount({ email: cleanEmail, passphrase });
+          const result = await loginAccount({
+            email: cleanEmail,
+            passphrase,
+            totp: totp.trim() || undefined,
+          });
           token = result.token;
           serverAccount = {
             email: result.account.email,
             name: result.account.name || serverAccount.name,
-            provider: (result.account.provider as typeof serverAccount.provider) || "email",
+            provider:
+              (result.account.provider as typeof serverAccount.provider) ||
+              "email",
             createdAt: result.account.createdAt ?? serverAccount.createdAt,
           };
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : "";
           // A vault made before server accounts existed: register it now with
           // the passphrase that just opened it. A wrong passphrase still fails.
-          if (!/No account found/i.test(message) || localAccount?.email !== cleanEmail) {
+          void message;
+          if (localAccount?.email !== cleanEmail) throw cause;
+          try {
+            await unlockVault(passphrase);
+          } catch {
             throw cause;
           }
-          await unlockVault(passphrase);
           const created = await registerAccount({
             email: cleanEmail,
             name: localAccount.name,
             passphrase,
             provider: localAccount.provider,
+            ageConfirmed: true,
           });
           token = created.token;
           serverAccount = {
             email: created.account.email,
             name: created.account.name || localAccount.name,
-            provider: (created.account.provider as typeof serverAccount.provider) || "email",
+            provider:
+              (created.account.provider as typeof serverAccount.provider) ||
+              "email",
             createdAt: created.account.createdAt ?? localAccount.createdAt,
           };
         }
@@ -336,18 +369,25 @@ export default function LoginPage() {
           name,
           passphrase,
           provider: "email",
+          ageConfirmed: true,
         });
         setAccountToken(created.token);
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "";
         if (!/already exists/i.test(message)) throw cause;
-        const signedIn = await loginAccount({ email: cleanEmail, passphrase });
+        const signedIn = await loginAccount({
+          email: cleanEmail,
+          passphrase,
+          totp: totp.trim() || undefined,
+        });
         setAccountToken(signedIn.token);
       }
       setPassphrase("");
       setStep("api-key");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not open the vault.");
+      setError(
+        cause instanceof Error ? cause.message : "Could not open the vault.",
+      );
     } finally {
       setBusy(false);
     }
@@ -361,7 +401,11 @@ export default function LoginPage() {
       createGuestSession();
       navigate("/conversations", { replace: true });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not start a guest session.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not start a guest session.",
+      );
     }
   };
 
@@ -386,7 +430,9 @@ export default function LoginPage() {
       setServer(null);
       setStep("mcp");
     } catch (cause) {
-      setKeyNote(cause instanceof Error ? cause.message : "The key was not saved.");
+      setKeyNote(
+        cause instanceof Error ? cause.message : "The key was not saved.",
+      );
       setKeyNoteOk(false);
     } finally {
       setKeyBusy(false);
@@ -408,7 +454,11 @@ export default function LoginPage() {
       );
       await loadServer();
     } catch (cause) {
-      setMcpNote(cause instanceof Error ? cause.message : "The connector was not installed.");
+      setMcpNote(
+        cause instanceof Error
+          ? cause.message
+          : "The connector was not installed.",
+      );
     } finally {
       setMcpBusy(null);
     }
@@ -416,7 +466,10 @@ export default function LoginPage() {
 
   const installCustom = async () => {
     const cleanName =
-      customName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_") || "custom_mcp";
+      customName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "_") || "custom_mcp";
     if (!customCommand.trim() && !customUrl.trim()) {
       setMcpNote("Write a command or a URL first.");
       return;
@@ -449,9 +502,18 @@ export default function LoginPage() {
   return (
     <div className="ec-surface ec-grain relative flex min-h-dvh flex-col overflow-hidden lg:flex-row">
       <title>Sign in · smartoai.agents</title>
-      <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
-      <div className="ec-orb ec-orb-1 pointer-events-none absolute -left-40 top-10 h-96 w-96 rounded-full" aria-hidden="true" />
-      <div className="ec-orb ec-orb-2 pointer-events-none absolute bottom-0 right-1/3 h-80 w-80 rounded-full" aria-hidden="true" />
+      <div
+        className="ec-grid pointer-events-none absolute inset-0"
+        aria-hidden="true"
+      />
+      <div
+        className="ec-orb ec-orb-1 pointer-events-none absolute -left-40 top-10 h-96 w-96 rounded-full"
+        aria-hidden="true"
+      />
+      <div
+        className="ec-orb ec-orb-2 pointer-events-none absolute bottom-0 right-1/3 h-80 w-80 rounded-full"
+        aria-hidden="true"
+      />
 
       {/* Left: the pitch. Hidden on small screens to keep the form close. */}
       <section className="relative z-10 hidden flex-1 flex-col justify-between border-r border-[color:var(--ec-line)] p-10 lg:flex xl:p-14">
@@ -487,8 +549,8 @@ export default function LoginPage() {
           </h1>
           <p className="ec-reveal ec-reveal-3 mt-6 max-w-md text-[15px] leading-relaxed text-[color:var(--ec-bone-dim)]">
             {BRAND.name} is an always-on coding agent. Give it a repository and
-            an outcome. It plans, writes, tests and reports — without asking
-            you to click approve on every step.
+            an outcome. It plans, writes, tests and reports — without asking you
+            to click approve on every step.
           </p>
 
           <dl className="ec-reveal ec-reveal-4 mt-10 grid gap-px overflow-hidden rounded-xl border border-[color:var(--ec-line)] bg-[color:var(--ec-line)]">
@@ -576,14 +638,18 @@ export default function LoginPage() {
                     <code className="ec-mono text-[color:var(--ec-bone)]">
                       VITE_GOOGLE_CLIENT_ID
                     </code>{" "}
-                    and add <code className="ec-mono">{window.location.origin}/login</code>{" "}
-                    as an allowed redirect. Until then, use the email form below.
+                    and add{" "}
+                    <code className="ec-mono">
+                      {window.location.origin}/login
+                    </code>{" "}
+                    as an allowed redirect. Until then, use the email form
+                    below.
                   </SetupNote>
                 ) : null}
                 {oauthSetup === "apple" ? (
                   <SetupNote>
-                    Apple sign-in needs a Services ID plus a client secret signed by
-                    your server. Set{" "}
+                    Apple sign-in needs a Services ID plus a client secret
+                    signed by your server. Set{" "}
                     <code className="ec-mono text-[color:var(--ec-bone)]">
                       VITE_APPLE_CLIENT_ID
                     </code>{" "}
@@ -636,7 +702,9 @@ export default function LoginPage() {
                 </label>
                 <label className="flex flex-col gap-1.5">
                   <span className="ec-label">
-                    {isSignIn ? "Account passphrase" : "Create an account passphrase"}
+                    {isSignIn
+                      ? "Account passphrase"
+                      : "Create an account passphrase"}
                   </span>
                   <input
                     className="ec-input"
@@ -646,13 +714,46 @@ export default function LoginPage() {
                     value={passphrase}
                     onChange={(event) => setPassphrase(event.target.value)}
                     placeholder="At least 8 characters"
-                    autoComplete={isSignIn ? "current-password" : "new-password"}
+                    autoComplete={
+                      isSignIn ? "current-password" : "new-password"
+                    }
                   />
                 </label>
                 <p className="-mt-1 text-[11px] leading-relaxed text-[color:var(--ec-bone-faint)]">
                   The passphrase protects your account on this device. We never
                   store it and cannot recover it.
                 </p>
+                {isSignIn ? (
+                  <label className="flex flex-col gap-1.5">
+                    <span className="ec-label">
+                      Two-factor code (if you turned it on)
+                    </span>
+                    <input
+                      className="ec-input"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={totp}
+                      onChange={(event) => setTotp(event.target.value)}
+                      placeholder="6-digit code"
+                      data-testid="login-totp"
+                    />
+                  </label>
+                ) : (
+                  <label className="flex items-start gap-2 text-[11px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                    <input
+                      type="checkbox"
+                      required
+                      checked={ageOk}
+                      onChange={(event) => {
+                        setAgeOk(event.target.checked);
+                        setError(null);
+                      }}
+                      className="mt-0.5"
+                      data-testid="login-age"
+                    />
+                    I confirm that I am 13 years old or older.
+                  </label>
+                )}
 
                 {error ? (
                   <p
@@ -674,7 +775,11 @@ export default function LoginPage() {
                   className="ec-button ec-button-primary ec-button-block ec-shine mt-1"
                   data-testid="login-submit"
                 >
-                  {busy ? "Working…" : isSignIn ? "Unlock and continue" : "Create account"}
+                  {busy
+                    ? "Working…"
+                    : isSignIn
+                      ? "Unlock and continue"
+                      : "Create account"}
                   <ArrowRight className="size-4" />
                 </button>
               </form>
@@ -688,7 +793,9 @@ export default function LoginPage() {
                     setError(null);
                   }}
                 >
-                  {isSignIn ? "Create a new account" : "I already have an account"}
+                  {isSignIn
+                    ? "Create a new account"
+                    : "I already have an account"}
                 </button>
                 <button
                   type="button"
@@ -709,9 +816,10 @@ export default function LoginPage() {
                 Add your model key
               </h2>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
-                smartoai.agents uses a model provider to work. Pick any provider, paste
-                its key, and the server checks it before saving it sealed with
-                AES-256-GCM. You can add more later on the Providers page.
+                smartoai.agents uses a model provider to work. Pick any
+                provider, paste its key, and the server checks it before saving
+                it sealed with AES-256-GCM. You can add more later on the
+                Providers page.
               </p>
 
               {serverError ? (
@@ -727,8 +835,9 @@ export default function LoginPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-[color:var(--ec-line)] bg-black/30 px-3 py-2 text-xs text-[color:var(--ec-bone-dim)]">
                   <ShieldCheck className="size-3.5 text-[color:var(--ec-ok)]" />
                   <span className="flex-1">
-                    {server.providers.length} key{server.providers.length === 1 ? "" : "s"} already
-                    saved on your account. Other accounts cannot see them.
+                    {server.providers.length} key
+                    {server.providers.length === 1 ? "" : "s"} already saved on
+                    your account. Other accounts cannot see them.
                   </span>
                   <button
                     type="button"
@@ -744,7 +853,9 @@ export default function LoginPage() {
               {server ? (
                 <div className="mt-5 flex flex-col gap-3">
                   <label className="flex flex-col gap-1.5">
-                    <span className="ec-label">Provider ({catalog.length} choices)</span>
+                    <span className="ec-label">
+                      Provider ({catalog.length} choices)
+                    </span>
                     <select
                       className="ec-input"
                       value={provider}
@@ -759,23 +870,26 @@ export default function LoginPage() {
                     </select>
                   </label>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="ec-label mr-1">No key? Use a local server</span>
-                    {(server.localProviders ?? catalog.filter((entry) => entry.local)).map(
-                      (entry) => (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          onClick={() => {
-                            setProvider(entry.id);
-                            setBaseUrl("");
-                          }}
-                          data-testid={`signup-local-${entry.id}`}
-                          className={`ec-chip ${provider === entry.id ? "ec-chip-acid" : ""}`}
-                        >
-                          {entry.label.replace(" (localhost)", "")}
-                        </button>
-                      ),
-                    )}
+                    <span className="ec-label mr-1">
+                      No key? Use a local server
+                    </span>
+                    {(
+                      server.localProviders ??
+                      catalog.filter((entry) => entry.local)
+                    ).map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => {
+                          setProvider(entry.id);
+                          setBaseUrl("");
+                        }}
+                        data-testid={`signup-local-${entry.id}`}
+                        className={`ec-chip ${provider === entry.id ? "ec-chip-acid" : ""}`}
+                      >
+                        {entry.label.replace(" (localhost)", "")}
+                      </button>
+                    ))}
                   </div>
                   <label className="flex flex-col gap-1.5">
                     <span className="ec-label">
@@ -822,7 +936,9 @@ export default function LoginPage() {
                           className="ec-input"
                           value={baseUrl}
                           onChange={(event) => setBaseUrl(event.target.value)}
-                          placeholder={selected?.baseUrl || "https://your-host/v1"}
+                          placeholder={
+                            selected?.baseUrl || "https://your-host/v1"
+                          }
                           spellCheck={false}
                           data-testid="signup-base-url"
                         />
@@ -832,9 +948,9 @@ export default function LoginPage() {
 
                   {selected?.local ? (
                     <SetupNote>
-                      No API key needed. Run Ollama, LM Studio or llama.cpp on the
-                      machine that runs this server, then check it here. A server
-                      on your own laptop needs a public tunnel URL.
+                      No API key needed. Run Ollama, LM Studio or llama.cpp on
+                      the machine that runs this server, then check it here. A
+                      server on your own laptop needs a public tunnel URL.
                     </SetupNote>
                   ) : null}
 
@@ -855,7 +971,9 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => void saveKeyAndContinue()}
-                    disabled={keyBusy || (apiKey.trim().length < 4 && !selected?.local)}
+                    disabled={
+                      keyBusy || (apiKey.trim().length < 4 && !selected?.local)
+                    }
                     className="ec-button ec-button-primary ec-button-block ec-shine mt-1"
                     data-testid="signup-save-key"
                   >
@@ -864,7 +982,9 @@ export default function LoginPage() {
                     ) : (
                       <KeyRound className="size-4" />
                     )}
-                    {selected?.local ? "Check and add local server" : "Check, save and continue"}
+                    {selected?.local
+                      ? "Check and add local server"
+                      : "Check, save and continue"}
                   </button>
                   <div className="flex items-center justify-between text-[12px]">
                     <button
@@ -873,7 +993,7 @@ export default function LoginPage() {
                       className="ec-mono text-[11px] text-[color:var(--ec-bone-faint)] hover:text-[color:var(--ec-bone)]"
                       data-testid="signup-skip-key"
                     >
-                      I'll add a key later →
+                      I&apos;ll add a key later →
                     </button>
                     <Link
                       to="/providers"
@@ -912,7 +1032,11 @@ export default function LoginPage() {
                       : "border-[color:var(--ec-warn)]/30 bg-[color:var(--ec-warn)]/5 text-[color:var(--ec-bone-dim)]"
                   }`}
                 >
-                  {keyNoteOk ? <CheckCircle2 className="mr-1.5 inline size-3.5 text-[color:var(--ec-ok)]" /> : <CircleAlert className="mr-1.5 inline size-3.5 text-[color:var(--ec-warn)]" />}
+                  {keyNoteOk ? (
+                    <CheckCircle2 className="mr-1.5 inline size-3.5 text-[color:var(--ec-ok)]" />
+                  ) : (
+                    <CircleAlert className="mr-1.5 inline size-3.5 text-[color:var(--ec-warn)]" />
+                  )}
                   {keyNote}
                 </p>
               ) : null}
@@ -925,7 +1049,9 @@ export default function LoginPage() {
                   >
                     <Bot className="size-3.5 shrink-0 text-[color:var(--ec-acid)]" />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12.5px] font-medium">{entry.label}</p>
+                      <p className="truncate text-[12.5px] font-medium">
+                        {entry.label}
+                      </p>
                       <p className="ec-mono truncate text-[10px] text-[color:var(--ec-bone-faint)]">
                         needs {entry.binary} on the server
                       </p>
@@ -988,7 +1114,10 @@ export default function LoginPage() {
                     className="ec-button h-8 self-start px-2.5 text-[11px]"
                     data-testid="signup-custom-mcp"
                   >
-                    {mcpBusy && !server?.aiAgentConnectors?.some((item) => item.key === mcpBusy) ? (
+                    {mcpBusy &&
+                    !server?.aiAgentConnectors?.some(
+                      (item) => item.key === mcpBusy,
+                    ) ? (
                       <Loader2 className="size-3 animate-spin" />
                     ) : (
                       <Plug className="size-3" />
@@ -1019,7 +1148,10 @@ export default function LoginPage() {
                 </button>
                 <p className="text-center text-[11px] text-[color:var(--ec-bone-faint)]">
                   More connectors, plugins and skills live on the combined{" "}
-                  <span className="text-[color:var(--ec-bone-dim)]">MCP &amp; Skills</span> page.
+                  <span className="text-[color:var(--ec-bone-dim)]">
+                    MCP &amp; Skills
+                  </span>{" "}
+                  page.
                 </p>
               </div>
             </>

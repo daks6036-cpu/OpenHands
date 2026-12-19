@@ -32,7 +32,8 @@ async function call(
     host: "example.test",
     ...(options.sessionKey === null
       ? {}
-      : { "x-session-api-key": options.sessionKey ?? SESSION_KEY }),
+      : { "x-session-api-key": options.sessionKey ?? SESSION_KEY,
+    "x-real-ip": "198.51.100.7" }),
     ...(options.token ? { "x-evercode-account-token": options.token } : {}),
   };
 
@@ -99,14 +100,14 @@ describe("evercode accounts and isolation", () => {
   it("registers, signs in and rejects a wrong passphrase", async () => {
     const email = `alice-${Date.now()}@example.com`;
     const created = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email, name: "Alice", passphrase: "correct-horse" },
+      body: { email, name: "Alice", passphrase: "correct-horse", ageConfirmed: true },
     });
     expect(created.status).toBe(200);
     expect(created.body.account.email).toBe(email);
     expect(typeof created.body.token).toBe("string");
 
     const duplicate = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email, passphrase: "correct-horse" },
+      body: { email, passphrase: "correct-horse", ageConfirmed: true },
     });
     expect(duplicate.status).toBe(400);
     expect(String(duplicate.body.error)).toMatch(/already exists/i);
@@ -115,10 +116,10 @@ describe("evercode accounts and isolation", () => {
       body: { email, passphrase: "wrong-passphrase" },
     });
     expect(wrong.status).toBe(400);
-    expect(String(wrong.body.error)).toMatch(/does not match/i);
+    expect(String(wrong.body.error)).toMatch(/wrong/i);
 
     const signedIn = await call(handle, "POST", "/evercode/api/accounts/login", {
-      body: { email, passphrase: "correct-horse" },
+      body: { email, passphrase: "correct-horse", ageConfirmed: true },
     });
     expect(signedIn.status).toBe(200);
     expect(typeof signedIn.body.token).toBe("string");
@@ -126,10 +127,10 @@ describe("evercode accounts and isolation", () => {
 
   it("keeps each account's keys, skills and activity private", async () => {
     const alice = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `a-${Date.now()}@example.com`, passphrase: "alice-pass-1" },
+      body: { email: `a-${Date.now()}@example.com`, passphrase: "alice-pass-1", ageConfirmed: true },
     });
     const bob = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `b-${Date.now()}@example.com`, passphrase: "bob-pass-123" },
+      body: { email: `b-${Date.now()}@example.com`, passphrase: "bob-pass-123", ageConfirmed: true },
     });
     const aliceToken = alice.body.token;
     const bobToken = bob.body.token;
@@ -140,7 +141,7 @@ describe("evercode accounts and isolation", () => {
         provider: "custom",
         apiKey: "sk-alice-secret-key",
         model: "alice-model",
-        baseUrl: "http://127.0.0.1:9/v1",
+        baseUrl: "https://api.example.com/v1",
         label: "Alice key",
       },
     });
@@ -200,7 +201,7 @@ describe("evercode accounts and isolation", () => {
   it("never accepts a sign-up with an empty or invalid email", async () => {
     for (const email of ["", "   ", "not-an-email", "missing@domain"]) {
       const result = await call(handle, "POST", "/evercode/api/accounts/register", {
-        body: { email, passphrase: "long-enough-pass" },
+        body: { email, passphrase: "long-enough-pass", ageConfirmed: true },
       });
       expect(result.status).toBe(400);
       expect(String(result.body.error)).toMatch(/email/i);
@@ -210,7 +211,7 @@ describe("evercode accounts and isolation", () => {
   it("saves a localhost server with no API key and lists the subagents", async () => {
     const id = Date.now();
     const account = await call(handle, "POST", "/evercode/api/accounts/register", {
-      body: { email: `local-${id}@example.com`, passphrase: "local-pass-123" },
+      body: { email: `local-${id}@example.com`, passphrase: "local-pass-123", ageConfirmed: true },
     });
     const token = account.body.token;
 

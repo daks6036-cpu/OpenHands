@@ -237,7 +237,43 @@ async function resolveFile(urlPath) {
   return null;
 }
 
+const STD_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Permitted-Cross-Domain-Policies": "none",
+  // Report-only for now: it watches without blocking the app's own scripts.
+  "Content-Security-Policy-Report-Only":
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+};
+
+// Simple in-process flood guard. Books one slot per open request and answers
+// 503 when the server is far past what it can hold.
+const MAX_OPEN_REQUESTS = 800;
+let openRequests = 0;
+
 const server = createServer(async (req, res) => {
+  if (openRequests >= MAX_OPEN_REQUESTS) {
+    res.writeHead(503, { "content-type": "text/plain; charset=utf-8", "retry-after": "5" });
+    res.end("The server is busy. Try again in a moment.");
+    return;
+  }
+  openRequests += 1;
+  res.once("close", () => {
+    openRequests = Math.max(0, openRequests - 1);
+  });
+  for (const [name, value] of Object.entries(STD_SECURITY_HEADERS)) {
+    res.setHeader(name, value);
+  }
+  if (req.headers["x-forwarded-proto"] === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  req.setTimeout(60_000, () => {
+    if (!res.headersSent) res.writeHead(408).end();
+    req.destroy();
+  });
   let requestUrl = null;
   try {
     requestUrl = new URL(req.url ?? "/", "http://localhost");

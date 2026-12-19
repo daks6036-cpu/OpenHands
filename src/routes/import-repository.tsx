@@ -41,8 +41,13 @@ function parseRepo(input: string): ParsedRepo | null {
   return null;
 }
 
-function buildImportPrompt(repo: ParsedRepo, branch: string, goal: string): string {
-  const task = goal.trim() || "Get the project running and report what it needs.";
+function buildImportPrompt(
+  repo: ParsedRepo,
+  branch: string,
+  goal: string,
+): string {
+  const task =
+    goal.trim() || "Get the project running and report what it needs.";
   return [
     `Import the GitHub repository ${repo.url}.`,
     `Check out the "${branch}" branch.`,
@@ -97,7 +102,9 @@ export default function ImportRepositoryPage() {
   const stageArchive = (files: File[]) => {
     const validation = validateFiles(files);
     if (!validation.isValid) {
-      displayErrorToast(validation.errorMessage ?? "That archive is too large.");
+      displayErrorToast(
+        validation.errorMessage ?? "That archive is too large.",
+      );
       return;
     }
     useConversationStore.getState().addFiles(files);
@@ -107,7 +114,10 @@ export default function ImportRepositoryPage() {
   return (
     <div className="ec-surface custom-scrollbar-always h-full overflow-y-auto">
       <div className="ec-page relative mx-auto max-w-6xl px-6 py-10 lg:px-10">
-        <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          className="ec-grid pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        />
 
         <header className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -296,7 +306,9 @@ export default function ImportRepositoryPage() {
                     <span className="ec-mono text-[11px] text-[color:var(--ec-acid)]">
                       0{index + 1}
                     </span>
-                    <span className="text-[color:var(--ec-bone-dim)]">{step}</span>
+                    <span className="text-[color:var(--ec-bone-dim)]">
+                      {step}
+                    </span>
                   </li>
                 ))}
               </ol>

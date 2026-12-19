@@ -25,7 +25,9 @@ const STATUS_ICON = {
   pass: <CheckCircle2 className="size-4 text-[color:var(--ec-ok)]" />,
   warn: <CircleAlert className="size-4 text-[color:var(--ec-warn)]" />,
   fail: <XCircle className="size-4 text-[color:var(--ec-bad)]" />,
-  running: <RefreshCw className="size-4 animate-spin text-[color:var(--ec-bone-faint)]" />,
+  running: (
+    <RefreshCw className="size-4 animate-spin text-[color:var(--ec-bone-faint)]" />
+  ),
 } as const;
 
 const STATUS_LABEL = {
@@ -215,7 +217,10 @@ export default function HealthCheckPage() {
   return (
     <div className="ec-surface custom-scrollbar-always h-full overflow-y-auto">
       <div className="ec-page relative mx-auto max-w-4xl px-6 py-10 lg:px-10">
-        <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          className="ec-grid pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        />
 
         <header className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -234,7 +239,9 @@ export default function HealthCheckPage() {
             className="ec-button h-9 px-3 text-xs"
             data-testid="health-rerun"
           >
-            <RefreshCw className={`size-3.5 ${running ? "animate-spin" : ""}`} />
+            <RefreshCw
+              className={`size-3.5 ${running ? "animate-spin" : ""}`}
+            />
             Run again
           </button>
         </header>

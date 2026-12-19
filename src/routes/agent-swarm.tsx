@@ -84,7 +84,11 @@ export default function AgentsPage() {
         .then((result) => setRepos(result.repos))
         .catch(() => undefined);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not reach the control plane.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not reach the control plane.",
+      );
     } finally {
       setLoading(false);
     }
@@ -134,7 +138,9 @@ export default function AgentsPage() {
       );
       await refresh();
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "The swarm did not start.");
+      setNotice(
+        cause instanceof Error ? cause.message : "The swarm did not start.",
+      );
     } finally {
       setStarting(false);
     }
@@ -172,7 +178,9 @@ export default function AgentsPage() {
       );
       await refresh();
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "The loop was not saved.");
+      setNotice(
+        cause instanceof Error ? cause.message : "The loop was not saved.",
+      );
     } finally {
       setLoopBusy(false);
     }
@@ -183,7 +191,9 @@ export default function AgentsPage() {
       await stopLoop(id);
       await refresh();
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "Could not stop the loop.");
+      setNotice(
+        cause instanceof Error ? cause.message : "Could not stop the loop.",
+      );
     }
   };
 
@@ -194,22 +204,33 @@ export default function AgentsPage() {
   const providerCount = state?.providers.length ?? 0;
   const subagents = state?.subagents ?? [];
   const presets = state?.swarmPresets ?? [
-    { id: "all", label: "All-round team", description: "Every subagent role, in order.", size: 25 },
+    {
+      id: "all",
+      label: "All-round team",
+      description: "Every subagent role, in order.",
+      size: 25,
+    },
   ];
   const activePreset = presets.find((item) => item.id === preset) ?? presets[0];
-  const activeLoopPreset = presets.find((item) => item.id === loopPreset) ?? presets[0];
+  const activeLoopPreset =
+    presets.find((item) => item.id === loopPreset) ?? presets[0];
 
   return (
     <div className="ec-surface custom-scrollbar-always h-full overflow-y-auto">
       <div className="ec-page relative mx-auto max-w-6xl px-6 py-10 lg:px-10">
-        <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          className="ec-grid pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        />
 
         <header className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <BrandMark size={30} />
             <div>
               <p className="ec-label">Agents</p>
-              <h1 className="text-lg font-semibold tracking-tight">Swarm and always-on work</h1>
+              <h1 className="text-lg font-semibold tracking-tight">
+                Swarm and always-on work
+              </h1>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -219,7 +240,9 @@ export default function AgentsPage() {
               </span>
             ) : null}
             <span className="ec-chip">
-              <span className={`size-1.5 rounded-full ${providerCount ? "bg-[color:var(--ec-ok)]" : "bg-[color:var(--ec-bad)]"}`} />
+              <span
+                className={`size-1.5 rounded-full ${providerCount ? "bg-[color:var(--ec-ok)]" : "bg-[color:var(--ec-bad)]"}`}
+              />
               {providerCount} key{providerCount === 1 ? "" : "s"}
             </span>
             <Link to="/providers" className="ec-button h-9 px-3 text-xs">
@@ -230,7 +253,10 @@ export default function AgentsPage() {
               onClick={() => void refresh()}
               className="ec-button h-9 px-3 text-xs"
             >
-              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+              <RefreshCw
+                className={`size-3.5 ${loading ? "animate-spin" : ""}`}
+              />{" "}
+              Refresh
             </button>
           </div>
         </header>
@@ -344,9 +370,10 @@ export default function AgentsPage() {
                     ))}
                   </div>
                   <span className="ec-mono text-[10.5px] text-[color:var(--ec-bone-faint)]">
-                    1–{maxWorkers} agents. The server opens their conversations in
-                    small batches. Each one is a full run, so more agents cost more
-                    tokens. Very large swarms can run this server out of memory.
+                    1–{maxWorkers} agents. The server opens their conversations
+                    in small batches. Each one is a full run, so more agents
+                    cost more tokens. Very large swarms can run this server out
+                    of memory.
                   </span>
                 </label>
 
@@ -355,7 +382,9 @@ export default function AgentsPage() {
                     <span className="ec-label">Use a connected project</span>
                     <select
                       className="ec-input"
-                      value={repos.some((item) => item.name === repo) ? repo : ""}
+                      value={
+                        repos.some((item) => item.name === repo) ? repo : ""
+                      }
                       onChange={(event) => {
                         setRepo(event.target.value);
                         if (event.target.value) setBranch(branch || "main");
@@ -403,7 +432,11 @@ export default function AgentsPage() {
                   className="ec-button ec-button-primary mt-1 self-start"
                   data-testid="swarm-start"
                 >
-                  {starting ? <Loader2 className="size-4 animate-spin" /> : <Layers className="size-4" />}
+                  {starting ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Layers className="size-4" />
+                  )}
                   Start {workers} agent{workers === 1 ? "" : "s"}
                 </button>
               </div>
@@ -415,7 +448,9 @@ export default function AgentsPage() {
                   <div className="flex items-center gap-2">
                     <Bot className="size-4 text-[color:var(--ec-bone-dim)]" />
                     <p className="text-sm font-semibold">Subagent roster</p>
-                    <span className="ec-chip ml-auto">{subagents.length} subagents</span>
+                    <span className="ec-chip ml-auto">
+                      {subagents.length} subagents
+                    </span>
                   </div>
                   <p className="mt-1.5 text-[12.5px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                     Every subagent gets its own real conversation and its own
@@ -444,7 +479,9 @@ export default function AgentsPage() {
                   <Bot className="size-4 text-[color:var(--ec-bone-dim)]" />
                   <p className="text-sm font-semibold">Latest run</p>
                   {run ? (
-                    <span className={`ec-mono ml-auto text-[10.5px] uppercase tracking-[0.12em] ${statusTone(run.status)}`}>
+                    <span
+                      className={`ec-mono ml-auto text-[10.5px] uppercase tracking-[0.12em] ${statusTone(run.status)}`}
+                    >
                       {run.status}
                     </span>
                   ) : null}
@@ -477,7 +514,9 @@ export default function AgentsPage() {
                           </span>
                           <div className="min-w-0 flex-1">
                             {worker.title ? (
-                              <p className="text-[12.5px] font-medium">{worker.title}</p>
+                              <p className="text-[12.5px] font-medium">
+                                {worker.title}
+                              </p>
                             ) : null}
                             <p className="break-words text-[11.5px] leading-snug text-[color:var(--ec-bone-dim)]">
                               {worker.role}
@@ -488,7 +527,9 @@ export default function AgentsPage() {
                               </p>
                             ) : null}
                           </div>
-                          <span className={`ec-mono text-[10px] uppercase tracking-[0.1em] ${statusTone(worker.status)}`}>
+                          <span
+                            className={`ec-mono text-[10px] uppercase tracking-[0.1em] ${statusTone(worker.status)}`}
+                          >
                             {worker.status}
                           </span>
                           {worker.conversationId ? (
@@ -522,7 +563,11 @@ export default function AgentsPage() {
                       className="ec-button h-8 px-2.5 text-[11px]"
                       data-testid="swarm-copy"
                     >
-                      {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                      {copied ? (
+                        <Check className="size-3" />
+                      ) : (
+                        <Copy className="size-3" />
+                      )}
                       {copied ? "copied" : "copy"}
                     </button>
                   </div>
@@ -540,7 +585,9 @@ export default function AgentsPage() {
             <section className="ec-panel ec-tick p-6">
               <div className="flex items-center gap-2">
                 <Radio className="size-4 text-[color:var(--ec-acid)]" />
-                <h2 className="text-base font-semibold">A loop that keeps working</h2>
+                <h2 className="text-base font-semibold">
+                  A loop that keeps working
+                </h2>
               </div>
               <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                 The loop lives in the server process, not the tab. It starts a
@@ -566,7 +613,11 @@ export default function AgentsPage() {
                     <span className="ec-label">Use a connected project</span>
                     <select
                       className="ec-input"
-                      value={repos.some((item) => item.name === loopRepo) ? loopRepo : ""}
+                      value={
+                        repos.some((item) => item.name === loopRepo)
+                          ? loopRepo
+                          : ""
+                      }
                       onChange={(event) => setLoopRepo(event.target.value)}
                       data-testid="loop-project"
                     >
@@ -598,7 +649,9 @@ export default function AgentsPage() {
                       min={1}
                       max={1440}
                       value={interval}
-                      onChange={(event) => setIntervalMinutes(Number(event.target.value))}
+                      onChange={(event) =>
+                        setIntervalMinutes(Number(event.target.value))
+                      }
                     />
                   </label>
                   <label className="flex flex-col gap-1.5">
@@ -611,7 +664,13 @@ export default function AgentsPage() {
                       value={loopWorkers}
                       onChange={(event) =>
                         setLoopWorkers(
-                          Math.max(1, Math.min(maxLoopWorkers, Number(event.target.value) || 1)),
+                          Math.max(
+                            1,
+                            Math.min(
+                              maxLoopWorkers,
+                              Number(event.target.value) || 1,
+                            ),
+                          ),
                         )
                       }
                       data-testid="loop-workers"
@@ -619,7 +678,9 @@ export default function AgentsPage() {
                   </label>
                 </div>
                 <label className="flex flex-col gap-1.5">
-                  <span className="ec-label">Team plan (when 2 or more agents run)</span>
+                  <span className="ec-label">
+                    Team plan (when 2 or more agents run)
+                  </span>
                   <select
                     className="ec-input"
                     value={activeLoopPreset.id}
@@ -646,7 +707,11 @@ export default function AgentsPage() {
                     className="ec-button ec-button-primary"
                     data-testid="loop-start"
                   >
-                    {loopBusy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+                    {loopBusy ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Play className="size-4" />
+                    )}
                     Start and run now
                   </button>
                   <button
@@ -670,30 +735,47 @@ export default function AgentsPage() {
                 </div>
               ) : (
                 loops.map((loop) => (
-                  <div key={loop.id} className="ec-card p-5" data-testid="loop-row">
+                  <div
+                    key={loop.id}
+                    className="ec-card p-5"
+                    data-testid="loop-row"
+                  >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="size-2 rounded-full bg-[color:var(--ec-ok)]" />
-                      <p className="min-w-0 flex-1 truncate text-sm font-medium">{loop.goal}</p>
-                      <span className={`ec-mono text-[10.5px] uppercase tracking-[0.12em] ${statusTone(loop.status)}`}>
+                      <p className="min-w-0 flex-1 truncate text-sm font-medium">
+                        {loop.goal}
+                      </p>
+                      <span
+                        className={`ec-mono text-[10.5px] uppercase tracking-[0.12em] ${statusTone(loop.status)}`}
+                      >
                         {loop.status}
                       </span>
                     </div>
                     <p className="ec-mono mt-2 text-[10.5px] leading-relaxed text-[color:var(--ec-bone-faint)]">
-                      every {loop.intervalMinutes} min · {(loop.workers ?? 1) > 1
+                      every {loop.intervalMinutes} min ·{" "}
+                      {(loop.workers ?? 1) > 1
                         ? `${loop.workers} agents per run`
                         : "1 agent per run"}{" "}
                       · {loop.runs} run
                       {loop.runs === 1 ? "" : "s"}
-                      {loop.lastRunAt ? ` · last ${new Date(loop.lastRunAt).toLocaleTimeString()}` : ""}
-                      {loop.nextRunAt ? ` · next ${new Date(loop.nextRunAt).toLocaleTimeString()}` : ""}
+                      {loop.lastRunAt
+                        ? ` · last ${new Date(loop.lastRunAt).toLocaleTimeString()}`
+                        : ""}
+                      {loop.nextRunAt
+                        ? ` · next ${new Date(loop.nextRunAt).toLocaleTimeString()}`
+                        : ""}
                     </p>
                     {loop.lastError ? (
-                      <p className="mt-1 break-words text-[11.5px] text-[#ffb4ae]">{loop.lastError}</p>
+                      <p className="mt-1 break-words text-[11.5px] text-[#ffb4ae]">
+                        {loop.lastError}
+                      </p>
                     ) : null}
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => void runLoopNow(loop.id).then(() => refresh())}
+                        onClick={() =>
+                          void runLoopNow(loop.id).then(() => refresh())
+                        }
                         className="ec-button h-8 px-2.5 text-[11px]"
                       >
                         <Play className="size-3" /> Run now
@@ -755,7 +837,9 @@ export default function AgentsPage() {
                         {entry.detail}
                       </p>
                     </div>
-                    <span className={`ec-mono shrink-0 text-[10px] uppercase tracking-[0.1em] ${statusTone(entry.status)}`}>
+                    <span
+                      className={`ec-mono shrink-0 text-[10px] uppercase tracking-[0.1em] ${statusTone(entry.status)}`}
+                    >
                       {entry.status}
                     </span>
                   </li>
@@ -771,7 +855,10 @@ export default function AgentsPage() {
             <Link to="/providers" className="hover:text-[color:var(--ec-bone)]">
               Providers →
             </Link>
-            <Link to="/integrations" className="hover:text-[color:var(--ec-bone)]">
+            <Link
+              to="/integrations"
+              className="hover:text-[color:var(--ec-bone)]"
+            >
               Integrations →
             </Link>
           </span>

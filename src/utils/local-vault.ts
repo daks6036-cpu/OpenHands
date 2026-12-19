@@ -78,7 +78,10 @@ function base64ToBytes(value: string): Uint8Array {
   return bytes;
 }
 
-async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveKey(
+  passphrase: string,
+  salt: Uint8Array,
+): Promise<CryptoKey> {
   if (!window.crypto?.subtle) {
     throw new Error("This browser cannot encrypt keys. Use a modern browser.");
   }
@@ -207,7 +210,9 @@ export async function unlockVault(passphrase: string): Promise<ProviderKeys> {
       key,
       base64ToBytes(vault.data) as BufferSource,
     );
-    const keys = JSON.parse(new TextDecoder().decode(plaintext)) as ProviderKeys;
+    const keys = JSON.parse(
+      new TextDecoder().decode(plaintext),
+    ) as ProviderKeys;
     unlockedKeys = keys;
     unlockedKey = key;
     unlockedSalt = vault.salt;

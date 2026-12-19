@@ -82,7 +82,10 @@ export default function IntegrationsPage() {
   return (
     <div className="ec-surface custom-scrollbar-always h-full overflow-y-auto">
       <div className="ec-page relative mx-auto max-w-5xl px-6 py-10 lg:px-10">
-        <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          className="ec-grid pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        />
 
         <header className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -131,7 +134,9 @@ export default function IntegrationsPage() {
               <section className="ec-panel p-6">
                 <div className="flex items-center gap-2">
                   <Terminal className="size-4 text-[color:var(--ec-acid)]" />
-                  <h2 className="text-base font-semibold">One frame, full app</h2>
+                  <h2 className="text-base font-semibold">
+                    One frame, full app
+                  </h2>
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-[color:var(--ec-bone-dim)]">
                   Drop this into any page. It opens the same workspace, with the
@@ -139,16 +144,24 @@ export default function IntegrationsPage() {
                   install.
                 </p>
                 <div className="mt-4">
-                  <CodeBlock code={embedCode} testId="integrations-copy-embed" />
+                  <CodeBlock
+                    code={embedCode}
+                    testId="integrations-copy-embed"
+                  />
                 </div>
 
-                <h3 className="mt-8 text-sm font-semibold">Send work from your backend</h3>
+                <h3 className="mt-8 text-sm font-semibold">
+                  Send work from your backend
+                </h3>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                   Create a conversation without opening the UI. Use the session
                   key already on this server; do not put it in client code.
                 </p>
                 <div className="mt-3">
-                  <CodeBlock code={handoffCode} testId="integrations-copy-handoff" />
+                  <CodeBlock
+                    code={handoffCode}
+                    testId="integrations-copy-handoff"
+                  />
                 </div>
               </section>
 
@@ -200,7 +213,9 @@ export default function IntegrationsPage() {
           {tab === "schedule" ? (
             <div className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
               <section className="ec-panel p-6">
-                <h2 className="text-base font-semibold">It works when you close the tab</h2>
+                <h2 className="text-base font-semibold">
+                  It works when you close the tab
+                </h2>
                 <p className="mt-2 text-sm leading-relaxed text-[color:var(--ec-bone-dim)]">
                   An Automation is a saved task with a trigger. The scheduler
                   starts it on time, on a webhook, or on a new issue. Each run
@@ -208,10 +223,19 @@ export default function IntegrationsPage() {
                 </p>
                 <ol className="mt-5 flex flex-col gap-4">
                   {[
-                    ["Pick the repository", "The same connected repo the chat uses."],
+                    [
+                      "Pick the repository",
+                      "The same connected repo the chat uses.",
+                    ],
                     ["Write the task once", "A prompt that is safe to repeat."],
-                    ["Choose the trigger", "Hourly, nightly, on a schedule, or a webhook."],
-                    ["Read the run log", "What changed, what passed, what is still open."],
+                    [
+                      "Choose the trigger",
+                      "Hourly, nightly, on a schedule, or a webhook.",
+                    ],
+                    [
+                      "Read the run log",
+                      "What changed, what passed, what is still open.",
+                    ],
                   ].map(([title, body], index) => (
                     <li key={title} className="flex gap-4">
                       <span className="ec-mono mt-0.5 text-[11px] text-[color:var(--ec-acid)]">
@@ -226,7 +250,10 @@ export default function IntegrationsPage() {
                     </li>
                   ))}
                 </ol>
-                <Link to="/automations" className="ec-button ec-button-primary mt-6 h-10">
+                <Link
+                  to="/automations"
+                  className="ec-button ec-button-primary mt-6 h-10"
+                >
                   Set up a schedule <ExternalLink className="size-3.5" />
                 </Link>
               </section>
@@ -277,7 +304,10 @@ export default function IntegrationsPage() {
                   exposes.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Link to="/mcp?add=1" className="ec-button ec-button-primary h-10">
+                  <Link
+                    to="/mcp?add=1"
+                    className="ec-button ec-button-primary h-10"
+                  >
                     Add a connector
                   </Link>
                   <Link to="/skills?add=1" className="ec-button h-10">

@@ -10,7 +10,14 @@ import {
 import { notifyRatingsUpdated } from "./rating-summary";
 import "#/styles/brand.css";
 
-const HOVER_WORDS = ["", "Not good", "Could be better", "Good", "Very good", "Excellent"];
+const HOVER_WORDS = [
+  "",
+  "Not good",
+  "Could be better",
+  "Good",
+  "Very good",
+  "Excellent",
+];
 
 /**
  * A quick star prompt that shows after a few visits. It writes a real rating
@@ -23,7 +30,9 @@ export function RatingPrompt() {
   const [comment, setComment] = useState("");
   const [name, setName] = useState("");
   const [sending, setSending] = useState(false);
-  const [done, setDone] = useState<{ average: number; count: number } | null>(null);
+  const [done, setDone] = useState<{ average: number; count: number } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -57,7 +66,9 @@ export function RatingPrompt() {
       notifyRatingsUpdated();
       setDone({ average: summary.average, count: summary.count });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The rating was not saved.");
+      setError(
+        cause instanceof Error ? cause.message : "The rating was not saved.",
+      );
     } finally {
       setSending(false);
     }
@@ -83,7 +94,9 @@ export function RatingPrompt() {
 
         {done ? (
           <div className="text-center" data-testid="rating-thanks">
-            <p className="ec-display text-2xl text-[color:var(--ec-acid)]">Thank you.</p>
+            <p className="ec-display text-2xl text-[color:var(--ec-acid)]">
+              Thank you.
+            </p>
             <p className="mt-2 text-sm text-[color:var(--ec-bone-dim)]">
               Your star is counted. smartoai.agents now shows{" "}
               <span className="font-semibold text-[color:var(--ec-bone)]">
@@ -179,7 +192,11 @@ export function RatingPrompt() {
                 className="ec-button ec-button-primary h-9 px-4 text-xs"
                 data-testid="rating-submit"
               >
-                {sending ? <Loader2 className="size-3.5 animate-spin" /> : <Star className="size-3.5" />}
+                {sending ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Star className="size-3.5" />
+                )}
                 Send my rating
               </button>
             </div>
@@ -189,4 +206,3 @@ export function RatingPrompt() {
     </div>
   );
 }
-

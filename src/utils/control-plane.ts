@@ -207,6 +207,7 @@ export interface AccountInfo {
   name: string;
   provider: string;
   createdAt?: string;
+  totpEnabled?: boolean;
 }
 
 export interface ControlPlaneState {
@@ -286,10 +287,8 @@ export const uploadMcpFile = (mcpServers: Record<string, unknown>) =>
   }>("/mcp/upload", { method: "POST", body: { mcpServers } });
 
 /** Install one MCP server (stdio, sse or http) through the real upload path. */
-export const addMcpServer = (
-  name: string,
-  server: Record<string, unknown>,
-) => uploadMcpFile({ [name]: server });
+export const addMcpServer = (name: string, server: Record<string, unknown>) =>
+  uploadMcpFile({ [name]: server });
 
 export const getRatings = () => call<RatingSummary>("/ratings");
 
@@ -368,8 +367,7 @@ export const importRepo = (input: {
   repo: string;
   branch?: string;
   goal?: string;
-}) =>
-  call<RepoImportResult>("/git/import", { method: "POST", body: input });
+}) => call<RepoImportResult>("/git/import", { method: "POST", body: input });
 
 export const pushRepo = (input: {
   path: string;
@@ -387,9 +385,9 @@ export const pushRepo = (input: {
   }>("/git/push", { method: "POST", body: input });
 
 export const detectAgentClis = () =>
-  call<{ agents: { id: string; label: string; command: string; version: string }[] }>(
-    "/agents/detect",
-  );
+  call<{
+    agents: { id: string; label: string; command: string; version: string }[];
+  }>("/agents/detect");
 
 export const listRepos = () =>
   call<{
@@ -420,17 +418,59 @@ export const registerAccount = (input: {
   name?: string;
   passphrase: string;
   provider?: string;
+  ageConfirmed: boolean;
 }) =>
   call<{ account: AccountInfo; token: string }>("/accounts/register", {
     method: "POST",
     body: input,
   });
 
-export const loginAccount = (input: { email: string; passphrase: string }) =>
+export const loginAccount = (input: {
+  email: string;
+  passphrase: string;
+  totp?: string;
+}) =>
   call<{ account: AccountInfo; token: string }>("/accounts/login", {
     method: "POST",
     body: input,
   });
+
+export const logoutAccount = () =>
+  call<{ ok: boolean }>("/accounts/logout", { method: "POST" });
+
+export const deleteAccount = (input: { passphrase?: string; totp?: string }) =>
+  call<{ deleted: boolean }>("/accounts/delete", {
+    method: "POST",
+    body: input,
+  });
+
+export const setupTwoFactor = () =>
+  call<{ secret: string; otpauthUrl: string }>("/accounts/2fa/setup", {
+    method: "POST",
+  });
+
+export const enableTwoFactor = (code: string) =>
+  call<{ account: AccountInfo }>("/accounts/2fa/enable", {
+    method: "POST",
+    body: { code },
+  });
+
+export const disableTwoFactor = (code: string) =>
+  call<{ account: AccountInfo }>("/accounts/2fa/disable", {
+    method: "POST",
+    body: { code },
+  });
+
+export interface AlertSettings {
+  keyLeakAlerts: boolean;
+  keyLimitAlerts: boolean;
+}
+
+export const getAlerts = () =>
+  call<{ settings: AlertSettings; alerts: ActivityEntry[] }>("/alerts");
+
+export const setAlerts = (input: Partial<AlertSettings>) =>
+  call<{ settings: AlertSettings }>("/alerts", { method: "POST", body: input });
 
 export const guestAccount = () =>
   call<{ account: AccountInfo; token: string }>("/accounts/guest", {
@@ -448,7 +488,8 @@ export const oauthAccount = (input: {
     body: input,
   });
 
-export const getAccountMe = () => call<{ account: AccountInfo }>("/accounts/me");
+export const getAccountMe = () =>
+  call<{ account: AccountInfo }>("/accounts/me");
 
 export const startLoop = (input: {
   goal: string;

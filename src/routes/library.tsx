@@ -43,13 +43,22 @@ interface InstallResult {
   error?: string | null;
 }
 
-const HOW_TO_SNIPPETS: { id: string; title: string; note: string; code: string }[] = [
+const HOW_TO_SNIPPETS: {
+  id: string;
+  title: string;
+  note: string;
+  code: string;
+}[] = [
   {
     id: "claude-built-in",
     title: "Claude Code (built in)",
     note: "Claude Code can act as an MCP server itself. Needs the claude CLI installed and signed in on this server.",
     code: JSON.stringify(
-      { mcpServers: { claude_code: { command: "claude", args: ["mcp", "serve"] } } },
+      {
+        mcpServers: {
+          claude_code: { command: "claude", args: ["mcp", "serve"] },
+        },
+      },
       null,
       2,
     ),
@@ -61,7 +70,10 @@ const HOW_TO_SNIPPETS: { id: string; title: string; note: string; code: string }
     code: JSON.stringify(
       {
         mcpServers: {
-          codex: { command: "npx", args: ["-y", "mcp-agents", "--provider", "codex"] },
+          codex: {
+            command: "npx",
+            args: ["-y", "mcp-agents", "--provider", "codex"],
+          },
         },
       },
       null,
@@ -75,7 +87,10 @@ const HOW_TO_SNIPPETS: { id: string; title: string; note: string; code: string }
     code: JSON.stringify(
       {
         mcpServers: {
-          claude_code: { command: "npx", args: ["-y", "mcp-agents", "--provider", "claude"] },
+          claude_code: {
+            command: "npx",
+            args: ["-y", "mcp-agents", "--provider", "claude"],
+          },
         },
       },
       null,
@@ -130,7 +145,10 @@ function CopyButton({ value, testId }: { value: string; testId?: string }) {
   );
 }
 
-function parseJsonObject(raw: string, label: string): Record<string, unknown> | undefined {
+function parseJsonObject(
+  raw: string,
+  label: string,
+): Record<string, unknown> | undefined {
   if (!raw.trim()) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -139,7 +157,9 @@ function parseJsonObject(raw: string, label: string): Record<string, unknown> | 
     }
     return parsed as Record<string, unknown>;
   } catch {
-    throw new Error(`${label} must be a JSON object, for example {"TOKEN": "abc"}.`);
+    throw new Error(
+      `${label} must be a JSON object, for example {"TOKEN": "abc"}.`,
+    );
   }
 }
 
@@ -158,7 +178,9 @@ export default function LibraryPage() {
   const [envText, setEnvText] = useState("");
   const [connectorBusy, setConnectorBusy] = useState<string | null>(null);
   const [connectorNote, setConnectorNote] = useState<string | null>(null);
-  const [connectorResult, setConnectorResult] = useState<InstallResult | null>(null);
+  const [connectorResult, setConnectorResult] = useState<InstallResult | null>(
+    null,
+  );
 
   // Skills
   const [skillName, setSkillName] = useState("");
@@ -167,7 +189,9 @@ export default function LibraryPage() {
   const skillInput = useRef<HTMLInputElement>(null);
 
   const { data: settings } = useSettings();
-  const mcpConfig = settings?.mcp_config ?? parseMcpConfig(settings?.agent_settings?.mcp_config);
+  const mcpConfig =
+    settings?.mcp_config ??
+    parseMcpConfig(settings?.agent_settings?.mcp_config);
   const allServers = flattenMcpConfig(mcpConfig);
 
   const refresh = useCallback(async () => {
@@ -175,7 +199,9 @@ export default function LibraryPage() {
       setState(await getControlPlaneState());
       setLoadError(null);
     } catch (cause) {
-      setLoadError(cause instanceof Error ? cause.message : "Could not reach the server.");
+      setLoadError(
+        cause instanceof Error ? cause.message : "Could not reach the server.",
+      );
     }
   }, []);
 
@@ -203,7 +229,11 @@ export default function LibraryPage() {
       );
       await refresh();
     } catch (cause) {
-      setConnectorNote(cause instanceof Error ? cause.message : "The connector was not installed.");
+      setConnectorNote(
+        cause instanceof Error
+          ? cause.message
+          : "The connector was not installed.",
+      );
     } finally {
       setConnectorBusy(null);
     }
@@ -215,7 +245,8 @@ export default function LibraryPage() {
     let server: Record<string, unknown>;
     try {
       if (transport === "stdio") {
-        if (!command.trim()) throw new Error("Write the command to start the connector.");
+        if (!command.trim())
+          throw new Error("Write the command to start the connector.");
         const args = argsText
           .split("\n")
           .map((line) => line.trim())
@@ -229,7 +260,9 @@ export default function LibraryPage() {
         };
       } else {
         if (!/^https?:\/\//i.test(url.trim())) {
-          throw new Error("Write the full URL, starting with http:// or https://.");
+          throw new Error(
+            "Write the full URL, starting with http:// or https://.",
+          );
         }
         const headers = parseJsonObject(headersText, "Headers");
         server = {
@@ -260,7 +293,9 @@ export default function LibraryPage() {
       }
       await refresh();
     } catch (cause) {
-      setConnectorNote(cause instanceof Error ? cause.message : "The connector was not added.");
+      setConnectorNote(
+        cause instanceof Error ? cause.message : "The connector was not added.",
+      );
     } finally {
       setConnectorBusy(null);
     }
@@ -272,7 +307,11 @@ export default function LibraryPage() {
       await removeMcpServer(key);
       await refresh();
     } catch (cause) {
-      setConnectorNote(cause instanceof Error ? cause.message : "Could not remove the connector.");
+      setConnectorNote(
+        cause instanceof Error
+          ? cause.message
+          : "Could not remove the connector.",
+      );
     } finally {
       setConnectorBusy(null);
     }
@@ -285,8 +324,14 @@ export default function LibraryPage() {
       const content = await file.text();
       const skillSlug =
         skillName.trim() ||
-        file.name.replace(/\.(md|markdown|txt|json)$/i, "").replace(/\s+/g, "-");
-      const result = await uploadSkill({ name: skillSlug, filename: file.name, content });
+        file.name
+          .replace(/\.(md|markdown|txt|json)$/i, "")
+          .replace(/\s+/g, "-");
+      const result = await uploadSkill({
+        name: skillSlug,
+        filename: file.name,
+        content,
+      });
       setSkillNote(
         `Installed ${result.skill.name}. ${
           result.skill.agentSeesSkill
@@ -297,7 +342,9 @@ export default function LibraryPage() {
       setSkillName("");
       await refresh();
     } catch (cause) {
-      setSkillNote(cause instanceof Error ? cause.message : "The skill was not saved.");
+      setSkillNote(
+        cause instanceof Error ? cause.message : "The skill was not saved.",
+      );
     } finally {
       setSkillBusy(false);
     }
@@ -308,13 +355,18 @@ export default function LibraryPage() {
       await deleteSkill(skill.name);
       await refresh();
     } catch (cause) {
-      setSkillNote(cause instanceof Error ? cause.message : "Could not remove the skill.");
+      setSkillNote(
+        cause instanceof Error ? cause.message : "Could not remove the skill.",
+      );
     }
   };
 
   return (
     <div className="ec-surface custom-scrollbar-always relative h-full overflow-y-auto">
-      <div className="ec-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+      <div
+        className="ec-grid pointer-events-none absolute inset-0"
+        aria-hidden="true"
+      />
       <div className="ec-page relative mx-auto max-w-6xl px-6 py-10 lg:px-10">
         <header className="ec-reveal flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -378,12 +430,14 @@ export default function LibraryPage() {
             <section className="ec-panel ec-tick p-6">
               <div className="flex items-center gap-2">
                 <Plug className="size-4 text-[color:var(--ec-acid)]" />
-                <h2 className="text-base font-semibold">Add a custom connector</h2>
+                <h2 className="text-base font-semibold">
+                  Add a custom connector
+                </h2>
               </div>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
-                Any MCP server works: a local command (stdio) or a URL (http / sse).
-                The server installs it, runs a real handshake, and keeps a sealed
-                copy so it comes back after a restart.
+                Any MCP server works: a local command (stdio) or a URL (http /
+                sse). The server installs it, runs a real handshake, and keeps a
+                sealed copy so it comes back after a restart.
               </p>
 
               <div className="mt-5 flex flex-col gap-3">
@@ -433,12 +487,16 @@ export default function LibraryPage() {
                         className="ec-input ec-mono h-20 resize-none py-2 text-[12.5px]"
                         value={argsText}
                         onChange={(event) => setArgsText(event.target.value)}
-                        placeholder={"-y\n@modelcontextprotocol/server-everything"}
+                        placeholder={
+                          "-y\n@modelcontextprotocol/server-everything"
+                        }
                         spellCheck={false}
                       />
                     </label>
                     <label className="flex flex-col gap-1.5">
-                      <span className="ec-label">Environment JSON (optional)</span>
+                      <span className="ec-label">
+                        Environment JSON (optional)
+                      </span>
                       <input
                         className="ec-input ec-mono text-[12.5px]"
                         value={envText}
@@ -500,7 +558,9 @@ export default function LibraryPage() {
                       ) : (
                         <CircleAlert
                           className={`mt-0.5 size-3.5 shrink-0 ${
-                            connectorResult?.ok ? "text-[color:var(--ec-warn)]" : "text-[color:var(--ec-bad)]"
+                            connectorResult?.ok
+                              ? "text-[color:var(--ec-warn)]"
+                              : "text-[color:var(--ec-bad)]"
                           }`}
                         />
                       )}
@@ -525,14 +585,18 @@ export default function LibraryPage() {
 
               {uploadedConnectors.length ? (
                 <div className="mt-5">
-                  <p className="ec-label">Kept on this server ({uploadedConnectors.length})</p>
+                  <p className="ec-label">
+                    Kept on this server ({uploadedConnectors.length})
+                  </p>
                   <ul className="mt-2 flex flex-col gap-2">
                     {uploadedConnectors.map((key) => (
                       <li
                         key={key}
                         className="flex items-center gap-2 rounded-lg border border-[color:var(--ec-line)] bg-black/25 px-3 py-2"
                       >
-                        <span className="ec-mono min-w-0 flex-1 truncate text-[12.5px]">{key}</span>
+                        <span className="ec-mono min-w-0 flex-1 truncate text-[12.5px]">
+                          {key}
+                        </span>
                         <button
                           type="button"
                           onClick={() => void removeConnector(key)}
@@ -558,7 +622,9 @@ export default function LibraryPage() {
               <div className="ec-card p-5">
                 <div className="flex items-center gap-2">
                   <Bot className="size-4 text-[color:var(--ec-acid)]" />
-                  <h2 className="text-base font-semibold">AI coding agents as MCP tools</h2>
+                  <h2 className="text-base font-semibold">
+                    AI coding agents as MCP tools
+                  </h2>
                 </div>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                   Add Claude Code, Codex or another coding agent. This agent can
@@ -603,7 +669,9 @@ export default function LibraryPage() {
               <div className="ec-card p-5">
                 <div className="flex items-center gap-2">
                   <FileCode2 className="size-4 text-[color:var(--ec-bone-dim)]" />
-                  <h2 className="text-sm font-semibold">How to add any agent or tool</h2>
+                  <h2 className="text-sm font-semibold">
+                    How to add any agent or tool
+                  </h2>
                 </div>
                 <p className="mt-1.5 text-[12.5px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                   Every MCP connector is a command or a URL. Copy a block below
@@ -616,8 +684,13 @@ export default function LibraryPage() {
                   {HOW_TO_SNIPPETS.map((snippet) => (
                     <div key={snippet.id}>
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-[12.5px] font-medium">{snippet.title}</p>
-                        <CopyButton value={snippet.code} testId={`copy-${snippet.id}`} />
+                        <p className="text-[12.5px] font-medium">
+                          {snippet.title}
+                        </p>
+                        <CopyButton
+                          value={snippet.code}
+                          testId={`copy-${snippet.id}`}
+                        />
                       </div>
                       <p className="mt-1 text-[12px] leading-relaxed text-[color:var(--ec-bone-faint)]">
                         {snippet.note}
@@ -641,10 +714,10 @@ export default function LibraryPage() {
                 <h2 className="text-base font-semibold">Add a skill</h2>
               </div>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
-                A skill is a Markdown file that tells the agent how to do a task.
-                The server adds front matter when it is missing, writes the file
-                into the folder the Agent Server reads, and asks the server to
-                confirm it sees the skill.
+                A skill is a Markdown file that tells the agent how to do a
+                task. The server adds front matter when it is missing, writes
+                the file into the folder the Agent Server reads, and asks the
+                server to confirm it sees the skill.
               </p>
 
               <label className="mt-5 flex flex-col gap-1.5">
@@ -666,7 +739,11 @@ export default function LibraryPage() {
                   className="ec-button ec-button-primary h-9 px-3 text-xs"
                   data-testid="library-skill-upload"
                 >
-                  {skillBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                  {skillBusy ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="size-3.5" />
+                  )}
                   Upload SKILL.md
                 </button>
                 <Link to="/skills?add=1" className="ec-button h-9 px-3 text-xs">
@@ -709,7 +786,9 @@ export default function LibraryPage() {
               <div className="flex items-center gap-2">
                 <Puzzle className="size-4 text-[color:var(--ec-bone-dim)]" />
                 <p className="text-sm font-semibold">Uploaded skills</p>
-                <span className="ec-chip ml-auto">{state?.skills.length ?? 0}</span>
+                <span className="ec-chip ml-auto">
+                  {state?.skills.length ?? 0}
+                </span>
               </div>
               {state?.skills.length ? (
                 <ul className="mt-3 flex flex-col gap-2">
@@ -725,7 +804,9 @@ export default function LibraryPage() {
                           {skill.filename} · {skill.bytes} bytes ·{" "}
                           {skill.installedDirs?.length ?? 0} folder
                           {(skill.installedDirs?.length ?? 0) === 1 ? "" : "s"}
-                          {skill.agentSeesSkill ? " · live in the agent server" : ""}
+                          {skill.agentSeesSkill
+                            ? " · live in the agent server"
+                            : ""}
                         </p>
                       </div>
                       <button
@@ -747,7 +828,10 @@ export default function LibraryPage() {
               )}
               <p className="mt-4 text-[12px] leading-relaxed text-[color:var(--ec-bone-faint)]">
                 Skills from the built-in catalog are managed on the{" "}
-                <Link to="/skills" className="text-[color:var(--ec-acid)] hover:underline">
+                <Link
+                  to="/skills"
+                  className="text-[color:var(--ec-acid)] hover:underline"
+                >
                   full skills page
                 </Link>
                 .

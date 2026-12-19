@@ -1,6 +1,12 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, CircleAlert, Loader2, Power, Upload } from "lucide-react";
+import {
+  CheckCircle2,
+  CircleAlert,
+  Loader2,
+  Power,
+  Upload,
+} from "lucide-react";
 import { SETTINGS_QUERY_KEYS } from "#/hooks/query/query-keys";
 import type { MCPServerConfig } from "#/types/mcp-server";
 import { setMcpEnabled, uploadMcpFile } from "#/utils/control-plane";
@@ -25,7 +31,9 @@ interface InstallResult {
  * reads a standard `mcpServers` JSON file and installs every entry through the
  * Agent Server, then runs a real handshake per entry.
  */
-export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps) {
+export function EvercodeConnectorTools({
+  servers,
+}: EvercodeConnectorToolsProps) {
   const queryClient = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -63,9 +71,13 @@ export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps)
     setResults([]);
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as { mcpServers?: Record<string, unknown> };
+      const parsed = JSON.parse(text) as {
+        mcpServers?: Record<string, unknown>;
+      };
       if (!parsed?.mcpServers || typeof parsed.mcpServers !== "object") {
-        setMessage("The file has no mcpServers map. Use a standard MCP config file.");
+        setMessage(
+          "The file has no mcpServers map. Use a standard MCP config file.",
+        );
         return;
       }
       const count = Object.keys(parsed.mcpServers).length;
@@ -78,7 +90,9 @@ export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps)
       );
       await invalidate();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "The file could not be read.");
+      setMessage(
+        cause instanceof Error ? cause.message : "The file could not be read.",
+      );
     } finally {
       setBusy(false);
     }
@@ -99,7 +113,11 @@ export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps)
             className="ec-button h-8 px-2.5 text-[11px]"
             data-testid="mcp-enable-all"
           >
-            {busy ? <Loader2 className="size-3 animate-spin" /> : <Power className="size-3" />}
+            {busy ? (
+              <Loader2 className="size-3 animate-spin" />
+            ) : (
+              <Power className="size-3" />
+            )}
             Enable all
           </button>
           <button
@@ -121,7 +139,9 @@ export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps)
       </p>
 
       {message ? (
-        <p className="mt-2 text-[12.5px] text-[color:var(--ec-bone-dim)]">{message}</p>
+        <p className="mt-2 text-[12.5px] text-[color:var(--ec-bone-dim)]">
+          {message}
+        </p>
       ) : null}
 
       {results.length ? (
@@ -136,9 +156,13 @@ export function EvercodeConnectorTools({ servers }: EvercodeConnectorToolsProps)
                 />
               )}
               <span className="min-w-0 break-words text-[color:var(--ec-bone-dim)]">
-                <span className="ec-mono text-[color:var(--ec-bone)]">{result.key}</span>
+                <span className="ec-mono text-[color:var(--ec-bone)]">
+                  {result.key}
+                </span>
                 {result.tools?.length ? ` · ${result.tools.length} tools` : ""}
-                {result.ok && result.working === false ? " · saved, test failed" : ""}
+                {result.ok && result.working === false
+                  ? " · saved, test failed"
+                  : ""}
                 {!result.ok || result.error ? ` · ${result.error ?? ""}` : ""}
               </span>
             </li>
