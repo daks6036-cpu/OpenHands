@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { ArrowLeft } from "lucide-react";
 import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { BRAND } from "#/utils/brand";
+import { CookieConsent } from "#/components/shared/cookie-consent";
 import "#/styles/brand.css";
 
 const SECTIONS = [
@@ -97,6 +98,7 @@ export default function TermsPage() {
           <span>{BRAND.supportEmail}</span>
         </footer>
       </div>
+      <CookieConsent />
     </main>
   );
 }

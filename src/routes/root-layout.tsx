@@ -35,6 +35,7 @@ import { useAppTitle } from "#/hooks/use-app-title";
 import { ReactRouterNavigationProvider } from "./react-router-navigation-provider";
 import { OnboardingHost } from "#/components/features/onboarding";
 import { RatingPrompt } from "#/components/features/home/rating-prompt";
+import { CookieConsent } from "#/components/shared/cookie-consent";
 import { MobileTabBar } from "#/components/shared/brand/mobile-tab-bar";
 import { isOnboardingPreviewActive } from "#/components/features/onboarding/onboarding-preview";
 import { CanvasExtensionsRuntimeProvider } from "#/components/features/canvas-extensions/canvas-extensions-runtime";
@@ -212,6 +213,7 @@ function MainAppContent() {
             <TitleBarDragRegion />
             <Sidebar />
             <RatingPrompt />
+            <CookieConsent />
 
             <MobileNavBackgroundContent>
               {!hideMobileSidebarMenuBar ? <SidebarMobileMenuBar /> : null}

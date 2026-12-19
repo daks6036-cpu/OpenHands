@@ -44,8 +44,9 @@ import {
   stat,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { inflateRawSync } from "node:zlib";
 
 const STATE_VERSION = 1;
 /** Hard cap on real agent runs in one swarm. Each worker is a full run. */
@@ -59,17 +60,32 @@ const MAX_LOOP_WORKERS = 50;
 const LOOP_MIN_INTERVAL_MINUTES = 1;
 const ACTIVITY_LIMIT = 300;
 const PROBE_TTL_MS = 60_000;
+const envInt = (name, fallback) => {
+  const parsed = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+/** Free-only mode blocks paid providers so a test run can never cost money. */
+const FREE_ONLY = /^(1|true|yes|on)$/i.test(
+  String(process.env.EVERCODE_FREE_ONLY ?? ""),
+);
 /** Security limits. Every limit is enforced on the server, never only in UI. */
-const AUTH_RATE_LIMIT = 40;
+const AUTH_RATE_LIMIT = envInt("EVERCODE_AUTH_RATE_LIMIT", 60);
 const AUTH_RATE_WINDOW_MS = 15 * 60_000;
 const LOGIN_FAILURE_LIMIT = 8;
 const LOGIN_LOCK_MS = 15 * 60_000;
-const API_RATE_LIMIT = 900;
+// Raised defaults: the server handles many more reads per minute now. Each
+// limit can be tuned with an EVERCODE_* env variable without a code change.
+const API_RATE_LIMIT = envInt("EVERCODE_API_RATE_LIMIT", 1800);
 const API_RATE_WINDOW_MS = 60_000;
-const AI_RATE_LIMIT = 30;
+const AI_RATE_LIMIT = envInt("EVERCODE_AI_RATE_LIMIT", 60);
 const AI_RATE_WINDOW_MS = 60_000;
-const UPLOAD_RATE_LIMIT = 60;
+const UPLOAD_RATE_LIMIT = envInt("EVERCODE_UPLOAD_RATE_LIMIT", 120);
 const UPLOAD_RATE_WINDOW_MS = 60_000;
+/** Zip and upload checks. Every cap keeps memory and disk use bounded. */
+const MAX_ZIP_UPLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_UNPACKED_BYTES = 150 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 8000;
+const MAX_ZIP_RATIO = 200;
 const MAX_ACTIVE_SWARMS = 2;
 const MAX_ACTIVE_LOOPS = 3;
 const MAX_LOOP_RUNS_PER_DAY = 200;
@@ -83,6 +99,8 @@ const SECURITY_HEADERS = {
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
   "cross-origin-resource-policy": "same-origin",
   "x-permitted-cross-domain-policies": "none",
+  // DNS protection: the browser never prefetches or resolves other hosts.
+  "x-dns-prefetch-control": "off",
 };
 
 export const PROVIDER_CATALOG = [
@@ -352,6 +370,8 @@ const stateCache = new Map();
 /** Which account the current async work belongs to. */
 const accountStore = new AsyncLocalStorage();
 const probeCache = new Map();
+/** Short response cache for the public ratings read, cleared on every write. */
+let ratingsCache = null;
 const loops = new Map();
 const swarmRuns = new Map();
 
@@ -517,6 +537,17 @@ async function openBlob(sealed, accountId) {
 
 let dbHandle = null;
 let dbInitPromise = null;
+/** Prepared statements are reused, so hot reads do not parse SQL each time. */
+const statementCache = new Map();
+function prepared(db, sql) {
+  const key = `${db}:${sql}`;
+  let statement = statementCache.get(key);
+  if (!statement) {
+    statement = db.prepare(sql);
+    statementCache.set(key, statement);
+  }
+  return statement;
+}
 
 async function lockFileMode(file) {
   await chmod(file, 0o600).catch(() => undefined);
@@ -562,12 +593,17 @@ async function initDb() {
       );
       CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id);
       CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+      CREATE INDEX IF NOT EXISTS accounts_created ON accounts(created_at);
       CREATE TABLE IF NOT EXISTS account_state (
         account_id TEXT PRIMARY KEY,
         data TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS account_state_updated ON account_state(updated_at);
     `);
+    // Housekeeping on start: expired sessions and free pages are removed.
+    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+    db.exec("PRAGMA optimize");
   } catch (cause) {
     db.close();
     throw cause;
@@ -686,9 +722,10 @@ async function migrateLegacyFiles(db) {
 
 async function readStoredState(accountId) {
   const db = await openDb();
-  const row = db
-    .prepare("SELECT data FROM account_state WHERE account_id = ?")
-    .get(accountId);
+  const row = prepared(
+    db,
+    "SELECT data FROM account_state WHERE account_id = ?",
+  ).get(accountId);
   if (!row) return null;
   try {
     return JSON.parse(await openBlob(row.data, accountId));
@@ -701,9 +738,10 @@ async function loadState() {
   const accountId = currentAccount();
   if (stateCache.has(accountId)) return stateCache.get(accountId);
   const db = await openDb();
-  const row = db
-    .prepare("SELECT data FROM account_state WHERE account_id = ?")
-    .get(accountId);
+  const row = prepared(
+    db,
+    "SELECT data FROM account_state WHERE account_id = ?",
+  ).get(accountId);
   let state;
   if (row) {
     // A row that exists must open. Never replace real data with an empty state.
@@ -728,7 +766,8 @@ async function saveState(state) {
   stateCache.set(accountId, state);
   const db = await openDb();
   const sealed = await sealBlob(JSON.stringify(state), accountId);
-  db.prepare(
+  prepared(
+    db,
     "INSERT INTO account_state (account_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
   ).run(accountId, sealed, Date.now());
 }
@@ -747,16 +786,17 @@ function hashToken(token) {
 
 async function getAccountById(id) {
   const db = await openDb();
-  const row = db.prepare("SELECT data FROM accounts WHERE id = ?").get(id);
+  const row = prepared(db, "SELECT data FROM accounts WHERE id = ?").get(id);
   if (!row) return null;
   return JSON.parse(await openBlob(row.data, id));
 }
 
 async function getAccountByEmail(email) {
   const db = await openDb();
-  const row = db
-    .prepare("SELECT id, data FROM accounts WHERE email_hash = ?")
-    .get(await emailHashFor(email));
+  const row = prepared(
+    db,
+    "SELECT id, data FROM accounts WHERE email_hash = ?",
+  ).get(await emailHashFor(email));
   if (!row) return null;
   return JSON.parse(await openBlob(row.data, row.id));
 }
@@ -828,9 +868,10 @@ async function resolveAccount(req) {
   if (!token) return null;
   const db = await openDb();
   const tokenHash = hashToken(token);
-  const session = db
-    .prepare("SELECT account_id, expires_at FROM sessions WHERE token_hash = ?")
-    .get(tokenHash);
+  const session = prepared(
+    db,
+    "SELECT account_id, expires_at FROM sessions WHERE token_hash = ?",
+  ).get(tokenHash);
   if (!session) return null;
   if (Number(session.expires_at) <= Date.now()) {
     db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
@@ -1587,11 +1628,12 @@ async function startSwarm({
   repo,
   branch,
   preset,
+  workingDir: fixedDir = null,
 }) {
   const count = Math.max(1, Math.min(MAX_SWARM_WORKERS, Number(workers) || 4));
   const planPreset =
     SWARM_PRESETS.find((item) => item.id === preset) ?? SWARM_PRESETS[0];
-  const workingDir = await resolveWorkspace(repo, branch);
+  const workingDir = fixedDir ?? (await resolveWorkspace(repo, branch));
   const runner = await resolveRunner(backendUrl, sessionKey);
   const model = runner.model;
   const providerLabel = runner.label;
@@ -2305,11 +2347,16 @@ function clientIp(req) {
 
 function enforceRate(res, key, limit, windowMs) {
   if (allowHit(key, limit, windowMs)) return true;
+  const bucket = rateBuckets.get(key);
   json(
     res,
     429,
     { error: "Too many requests. Wait a moment and try again." },
-    { "retry-after": String(Math.ceil(windowMs / 1000)) },
+    {
+      "retry-after": String(bucket?.retryAfter ?? Math.ceil(windowMs / 1000)),
+      "x-ratelimit-limit": String(limit),
+      "x-ratelimit-window": String(Math.ceil(windowMs / 1000)),
+    },
   );
   return false;
 }
@@ -2558,28 +2605,501 @@ async function scanRepoForKey(root, plainKey) {
   }
   return await walk(root, 0);
 }
+/* ------------------------------------------------------------------ */
+/* Zip checks: a file can be big and still safe. These checks stop zip  */
+/* bombs, path tricks, links and executable files, and never trust the */
+/* size that the zip header claims.                                     */
+/* ------------------------------------------------------------------ */
+
+const ZIP_DANGEROUS_EXT =
+  /\.(exe|dll|bat|cmd|com|scr|ps1|vbs|vbe|jse|wsf|msi|msp|jar|so|dylib|deb|rpm|apk|lnk|reg)$/i;
+const ZIP_TEXT_EXT =
+  /\.(js|mjs|cjs|ts|tsx|jsx|json|md|txt|yml|yaml|py|rb|php|html|htm|css|env|xml|toml|ini|cfg|sh)$/i;
+
+/** Read the zip central directory. Returns null when the file is not a zip. */
+function readZipEntries(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 22) return null;
+  const stop = Math.max(0, buffer.length - 65557);
+  let eocd = -1;
+  for (let i = buffer.length - 22; i >= stop; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const total = buffer.readUInt16LE(eocd + 10);
+  const cdSize = buffer.readUInt32LE(eocd + 12);
+  const cdOffset = buffer.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > buffer.length) return null;
+  const entries = [];
+  let cursor = cdOffset;
+  for (let i = 0; i < total; i += 1) {
+    if (
+      cursor + 46 > buffer.length ||
+      buffer.readUInt32LE(cursor) !== 0x02014b50
+    ) {
+      break;
+    }
+    const method = buffer.readUInt16LE(cursor + 10);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const size = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const externalAttrs = buffer.readUInt32LE(cursor + 38);
+    const localOffset = buffer.readUInt32LE(cursor + 42);
+    if (cursor + 46 + nameLen > buffer.length) break;
+    const name = buffer
+      .subarray(cursor + 46, cursor + 46 + nameLen)
+      .toString("utf8");
+    entries.push({
+      name,
+      method,
+      compressedSize,
+      size,
+      externalAttrs,
+      localOffset,
+    });
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+function zipEntryBytes(buffer, entry) {
+  const local = entry.localOffset;
+  if (local + 30 > buffer.length || buffer.readUInt32LE(local) !== 0x04034b50) {
+    throw new Error("Damaged zip file header.");
+  }
+  const nameLen = buffer.readUInt16LE(local + 26);
+  const extraLen = buffer.readUInt16LE(local + 28);
+  const start = local + 30 + nameLen + extraLen;
+  const compressed = buffer.subarray(start, start + entry.compressedSize);
+  if (entry.method === 0) return Buffer.from(compressed);
+  if (entry.method === 8) {
+    return inflateRawSync(compressed, {
+      maxOutputLength: MAX_ZIP_UNPACKED_BYTES,
+    });
+  }
+  throw new Error("Unsupported zip compression method.");
+}
+
+/** Check a zip file for unsafe paths, links, executables and zip bombs. */
+export function inspectZipBuffer(buffer) {
+  const findings = [];
+  const entries = readZipEntries(buffer);
+  if (!entries || entries.length === 0) {
+    return {
+      ok: false,
+      entries: 0,
+      totalBytes: 0,
+      findings: [
+        { level: "block", message: "The file is not a valid zip archive." },
+      ],
+    };
+  }
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    findings.push({
+      level: "block",
+      message: `The zip holds ${entries.length} files. Limit is ${MAX_ZIP_ENTRIES}.`,
+    });
+  }
+  let totalBytes = 0;
+  let totalCompressed = 0;
+  const seen = new Set();
+  let scannedText = 0;
+  for (const entry of entries) {
+    const name = entry.name.replace(/\\/g, "/");
+    if (entry.name.includes("\u0000")) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "The file name has a NUL byte.",
+      });
+    }
+    if (
+      name.startsWith("/") ||
+      /^[a-zA-Z]:/.test(name) ||
+      name.split("/").includes("..")
+    ) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "The path points outside the upload folder.",
+      });
+    }
+    const mode = (entry.externalAttrs >>> 16) & 0o170000;
+    if (mode === 0o120000) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "Symbolic links are not allowed.",
+      });
+    }
+    const lower = name.toLowerCase();
+    if (seen.has(lower)) {
+      findings.push({
+        level: "warn",
+        entry: name,
+        message: "The zip holds this path twice.",
+      });
+    }
+    seen.add(lower);
+    if (/(^|\/)\.git\/hooks\//.test(lower)) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "Git hooks can run code. Remove the .git/hooks folder.",
+      });
+    }
+    if (!name.endsWith("/") && ZIP_DANGEROUS_EXT.test(lower)) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "Executable and system files are not allowed.",
+      });
+    }
+    if (
+      entry.size === 0xffffffff ||
+      entry.compressedSize === 0xffffffff ||
+      entry.localOffset === 0xffffffff
+    ) {
+      findings.push({
+        level: "block",
+        entry: name,
+        message: "Zip64 entries are too large to check safely.",
+      });
+      continue;
+    }
+    totalBytes += entry.size;
+    totalCompressed += entry.compressedSize;
+    // Read small text entries and warn when a key sits inside the zip.
+    if (
+      scannedText < 40 &&
+      entry.size > 0 &&
+      entry.size <= 1_000_000 &&
+      ZIP_TEXT_EXT.test(lower) &&
+      !findings.some((item) => item.level === "block")
+    ) {
+      scannedText += 1;
+      try {
+        const body = zipEntryBytes(buffer, entry).toString("utf8");
+        for (const rule of GIT_SECRET_PATTERNS) {
+          if (rule.pattern.test(body)) {
+            findings.push({
+              level: "warn",
+              entry: name,
+              message: `The file holds a value that looks like a ${rule.name}. Rotate it and remove it.`,
+            });
+            break;
+          }
+        }
+      } catch {
+        findings.push({
+          level: "warn",
+          entry: name,
+          message: "This file could not be unpacked for the content check.",
+        });
+      }
+    }
+  }
+  if (totalBytes > MAX_ZIP_UNPACKED_BYTES) {
+    findings.push({
+      level: "block",
+      message: `The zip unpacks to ${Math.round(totalBytes / 1048576)} MB. Limit is ${Math.round(MAX_ZIP_UNPACKED_BYTES / 1048576)} MB.`,
+    });
+  }
+  if (
+    totalBytes > 20 * 1024 * 1024 &&
+    totalCompressed > 0 &&
+    totalBytes / totalCompressed > MAX_ZIP_RATIO
+  ) {
+    findings.push({
+      level: "block",
+      message:
+        "The zip looks like a zip bomb: a small file that grows very large.",
+    });
+  }
+  return {
+    ok: !findings.some((item) => item.level === "block"),
+    entries: entries.length,
+    totalBytes,
+    findings,
+  };
+}
+
+/** Unpack a zip that passed inspectZipBuffer into one empty folder. */
+async function extractZipBuffer(buffer, destDir) {
+  const entries = readZipEntries(buffer);
+  if (!entries || entries.length === 0) {
+    throw new Error("The file is not a valid zip archive.");
+  }
+  ensureDir(destDir);
+  let files = 0;
+  let bytes = 0;
+  for (const entry of entries) {
+    const name = entry.name.replace(/\\/g, "/");
+    if (!name || name.endsWith("/")) continue;
+    if (
+      name.startsWith("/") ||
+      /^[a-zA-Z]:/.test(name) ||
+      name.split("/").includes("..") ||
+      name.includes("\u0000")
+    ) {
+      throw new Error("Unsafe path in zip.");
+    }
+    const mode = (entry.externalAttrs >>> 16) & 0o170000;
+    if (mode === 0o120000) throw new Error("Symbolic links are not allowed.");
+    if (ZIP_DANGEROUS_EXT.test(name)) {
+      throw new Error(`Executable file not allowed: ${name}`);
+    }
+    if (entry.size > MAX_ZIP_UNPACKED_BYTES) {
+      throw new Error("A zip entry is too large.");
+    }
+    const content = zipEntryBytes(buffer, entry);
+    if (content.length > MAX_ZIP_UNPACKED_BYTES) {
+      throw new Error("A zip entry is too large.");
+    }
+    bytes += content.length;
+    if (bytes > MAX_ZIP_UNPACKED_BYTES) {
+      throw new Error("The zip unpacks to too many bytes.");
+    }
+    const target = resolve(destDir, name);
+    if (target === destDir || !target.startsWith(`${destDir}${sep}`)) {
+      throw new Error("Unsafe path in zip.");
+    }
+    ensureDir(dirname(target));
+    await writeFile(target, content, { mode: 0o600 });
+    files += 1;
+  }
+  return { files, bytes };
+}
+
+/** Build a zip of one repository folder for download. */
+function runZip(args, cwd) {
+  return new Promise((resolvePromise) => {
+    const child = spawn("zip", args, { cwd });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", (cause) =>
+      resolvePromise({ code: 1, stdout, stderr: cause.message }),
+    );
+    child.on("close", (code) =>
+      resolvePromise({ code: code ?? 1, stdout, stderr }),
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Static security scan: finds likely bugs and secrets. It reports    */
+/* where and why, and never echoes the secret value.                  */
+/* ------------------------------------------------------------------ */
+
+const RISK_RULES = [
+  {
+    id: "code-execution",
+    severity: "high",
+    message: "Dynamic code runs text as code. Use a fixed lookup instead.",
+    pattern: /\beval\s*\(|\bnew\s+Function\s*\(/,
+  },
+  {
+    id: "shell-injection",
+    severity: "high",
+    message: "A shell command is built from a variable. Use an argument list.",
+    pattern: /\b(exec|execSync|spawnSync)\s*\(\s*[^)\n]*\$\{/,
+  },
+  {
+    id: "sql-injection",
+    severity: "medium",
+    message: "SQL text is joined with a value. Use bound parameters.",
+    pattern: /\b(SELECT|INSERT|UPDATE|DELETE)\b[^`'"\n]*(\$\{|["']\s*\+)/i,
+  },
+  {
+    id: "xss-sink",
+    severity: "medium",
+    message: "Raw HTML is written into the page. Escape the value first.",
+    pattern: /dangerouslySetInnerHTML|\.innerHTML\s*=/,
+  },
+  {
+    id: "tls-disabled",
+    severity: "high",
+    message: "TLS checks are turned off. Keep certificate checks on.",
+    pattern:
+      /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']?0/,
+  },
+  {
+    id: "weak-hash",
+    severity: "low",
+    message: "MD5 or SHA1 is weak for passwords and signatures.",
+    pattern: /createHash\(\s*["'](md5|sha1)["']\s*\)/i,
+  },
+  {
+    id: "open-cors",
+    severity: "medium",
+    message: "Any website can read this response.",
+    pattern: /Access-Control-Allow-Origin["']?\s*[:=,]\s*["']\*/,
+  },
+];
+
+/** Scan a repository for likely bugs and secrets. No secret text is returned. */
+async function scanRepoForRisks(root, limitFiles = 500) {
+  const findings = [];
+  let scanned = 0;
+  let capped = false;
+  async function walk(dir, depth) {
+    if (depth > 8 || scanned >= limitFiles || capped) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (scanned >= limitFiles || capped) return;
+      if (entry.isDirectory()) {
+        if (SCAN_SKIP_DIRS.has(entry.name)) continue;
+        await walk(join(dir, entry.name), depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const path = join(dir, entry.name);
+      let info;
+      try {
+        info = await stat(path);
+      } catch {
+        continue;
+      }
+      if (info.size > 400_000) continue;
+      scanned += 1;
+      let body;
+      try {
+        body = await readFile(path, "utf8");
+      } catch {
+        continue;
+      }
+      if (body.includes("\u0000")) continue;
+      const file = path
+        .slice(root.length + 1)
+        .split(sep)
+        .join("/");
+      const lines = body.split(/\r?\n/);
+      for (const rule of RISK_RULES) {
+        for (let index = 0; index < lines.length; index += 1) {
+          if (rule.pattern.test(lines[index])) {
+            findings.push({
+              file,
+              line: index + 1,
+              rule: rule.id,
+              severity: rule.severity,
+              message: rule.message,
+            });
+            if (findings.length >= 150) {
+              capped = true;
+              return;
+            }
+          }
+        }
+      }
+      for (const rule of GIT_SECRET_PATTERNS) {
+        if (!rule.pattern.test(body)) continue;
+        for (let index = 0; index < lines.length; index += 1) {
+          if (rule.pattern.test(lines[index])) {
+            findings.push({
+              file,
+              line: index + 1,
+              rule: "hard-coded-secret",
+              severity: "high",
+              message: `This line looks like a ${rule.name}. Remove it and rotate the key.`,
+            });
+            break;
+          }
+        }
+        if (findings.length >= 150) {
+          capped = true;
+          return;
+        }
+      }
+    }
+  }
+  await walk(root, 0);
+  const files = await scanRepoForSecrets(root);
+  for (const item of files) {
+    findings.push({
+      file: item.file,
+      line: 0,
+      rule: "secret-file",
+      severity: "high",
+      message: `This file may hold a secret (${item.kind}). Keep it out of the repository.`,
+    });
+  }
+  const summary = { high: 0, medium: 0, low: 0 };
+  for (const item of findings) summary[item.severity] += 1;
+  return {
+    filesScanned: scanned,
+    findings: findings.slice(0, 150),
+    summary,
+  };
+}
+
 /** Hide the real home folder before a path goes to the browser. */
 function safePath(value) {
   const home = homedir();
   return String(value).split(home).join("~");
 }
 
-async function readBody(req, limitBytes = 4 * 1024 * 1024) {
+async function readRawBody(req, limitBytes) {
   return await new Promise((resolvePromise, reject) => {
     let size = 0;
+    let finished = false;
     const chunks = [];
-    req.on("data", (chunk) => {
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+    };
+    const onData = (chunk) => {
+      if (finished) return;
       size += chunk.length;
       if (size > limitBytes) {
-        reject(new Error("Upload is larger than the 5 GB limit."));
-        req.destroy();
+        finished = true;
+        cleanup();
+        const error = new Error(
+          `The upload is larger than the ${Math.round(limitBytes / (1024 * 1024))} MB limit.`,
+        );
+        error.status = 413;
+        reject(error);
+        // Keep the socket open so the 413 answer still reaches the browser.
+        if (typeof req.resume === "function") req.resume();
         return;
       }
       chunks.push(chunk);
-    });
-    req.on("end", () => resolvePromise(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    };
+    const onEnd = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolvePromise(Buffer.concat(chunks));
+    };
+    const onError = (cause) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(cause);
+    };
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
   });
+}
+
+async function readBody(req, limitBytes = 4 * 1024 * 1024) {
+  return (await readRawBody(req, limitBytes)).toString("utf8");
 }
 
 async function readJson(req) {
@@ -2790,6 +3310,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         maxActiveSwarms: MAX_ACTIVE_SWARMS,
         maxActiveLoops: MAX_ACTIVE_LOOPS,
         maxLoopRunsPerDay: MAX_LOOP_RUNS_PER_DAY,
+        freeOnly: FREE_ONLY,
+        apiRatePerMinute: API_RATE_LIMIT,
       },
       alerts: state.alerts ?? { keyLeakAlerts: true, keyLimitAlerts: true },
       activity: state.activity.slice(0, 120),
@@ -3386,8 +3908,16 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     // public count of real ratings, nothing private.
     if (pathname === "/evercode/api/ratings" && method === "GET") {
       if (!enforceRate(res, `ratings:${clientIp(req)}`, 240, 60_000)) return;
+      if (ratingsCache && Date.now() - ratingsCache.at < 2000) {
+        json(res, 200, ratingsCache.value, {
+          "cache-control": "public, max-age=15",
+        });
+        return;
+      }
       const state = await loadState();
-      json(res, 200, ratingSummary(state.ratings), {
+      const value = ratingSummary(state.ratings);
+      ratingsCache = { at: Date.now(), value };
+      json(res, 200, value, {
         "cache-control": "public, max-age=15",
       });
       return;
@@ -3435,6 +3965,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         });
       }
       await saveState(state);
+      ratingsCache = null;
       json(res, 200, { ...ratingSummary(state.ratings), yours: stars });
       return;
     }
@@ -3488,6 +4019,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const providerId = text(body.provider);
       const entry = PROVIDER_CATALOG.find((item) => item.id === providerId);
       if (!entry) throw new Error("Unknown provider.");
+      // Cost guard: in free-only mode no paid provider key can be saved.
+      if (FREE_ONLY && !entry.local) {
+        throw new Error(
+          "Free-only mode is on. Only local model servers (Ollama, LM Studio, llama.cpp) are allowed.",
+        );
+      }
       // A local server (Ollama, LM Studio, llama.cpp) needs no real key.
       const apiKey = text(body.apiKey) || (entry.local ? "local" : "");
       if (!apiKey) throw new Error("The key is empty.");
@@ -3741,6 +4278,205 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         await saveState(state);
       }
       json(res, 200, { removed: Boolean(skill) });
+      return;
+    }
+
+    const repoDirFor = (input) => {
+      const root = repoRoot();
+      const wanted = text(input);
+      if (!wanted) throw new Error("Pick a repository or upload a zip first.");
+      const dir = resolve(root, wanted);
+      if (dir === root || !dir.startsWith(`${root}${sep}`)) {
+        throw new Error("Only repositories in your own workspace can be used.");
+      }
+      if (!existsSync(dir)) {
+        throw new Error("That repository does not exist on this server.");
+      }
+      return dir;
+    };
+
+    // Check a zip file before any part of it is unpacked or kept.
+    if (pathname === "/evercode/api/upload/inspect" && method === "POST") {
+      if (
+        !enforceRate(
+          res,
+          `upload:${currentAccount()}`,
+          UPLOAD_RATE_LIMIT,
+          UPLOAD_RATE_WINDOW_MS,
+        )
+      ) {
+        return;
+      }
+      const raw = await readRawBody(req, MAX_ZIP_UPLOAD_BYTES);
+      const report = inspectZipBuffer(raw);
+      json(res, 200, {
+        filename: text(url.searchParams.get("filename")),
+        bytes: raw.length,
+        ...report,
+      });
+      return;
+    }
+
+    // Upload a whole project as a zip. The safety check runs first.
+    if (pathname === "/evercode/api/repos/upload" && method === "POST") {
+      if (
+        !enforceRate(
+          res,
+          `upload:${currentAccount()}`,
+          UPLOAD_RATE_LIMIT,
+          UPLOAD_RATE_WINDOW_MS,
+        )
+      ) {
+        return;
+      }
+      const raw = await readRawBody(req, MAX_ZIP_UPLOAD_BYTES);
+      const report = inspectZipBuffer(raw);
+      if (!report.ok) {
+        json(res, 400, {
+          error: "The zip file failed the safety check.",
+          report,
+        });
+        return;
+      }
+      const rawName = text(url.searchParams.get("name")) || "uploaded-repo";
+      const name =
+        rawName
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || "uploaded-repo";
+      const dest = join(repoRoot(), name);
+      await rm(dest, { recursive: true, force: true });
+      const extracted = await extractZipBuffer(raw, dest);
+      await appendActivity({
+        kind: "repo",
+        title: `Uploaded zip: ${name}`,
+        detail: `${extracted.files} files · ${extracted.bytes} bytes`,
+        status: "done",
+      });
+      const scan = await scanRepoForRisks(dest);
+      json(res, 200, {
+        repo: name,
+        path: safePath(dest),
+        ...extracted,
+        report,
+        scan,
+      });
+      return;
+    }
+
+    // Send the current repository back as a zip, including applied fixes.
+    if (pathname === "/evercode/api/repos/download" && method === "GET") {
+      const dir = repoDirFor(url.searchParams.get("path"));
+      const tmp = join(STATE_DIR, `download-${randomUUID()}.zip`);
+      const zipped = await runZip(["-r", "-q", tmp, "."], dir);
+      if (zipped.code !== 0) {
+        throw new Error(
+          `Could not build the zip: ${zipped.stderr.slice(0, 200) || "zip failed"}`,
+        );
+      }
+      const data = await readFile(tmp);
+      await rm(tmp, { force: true });
+      const fileName = `${basename(dir).replace(/[^a-zA-Z0-9._-]/g, "_")}.zip`;
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="${fileName}"`,
+        "content-length": data.length,
+        "cache-control": "no-store",
+      });
+      res.end(data);
+      return;
+    }
+
+    if (pathname === "/evercode/api/security/scan" && method === "POST") {
+      const body = await readJson(req);
+      const dir = repoDirFor(body.path);
+      const scan = await scanRepoForRisks(dir);
+      json(res, 200, {
+        repo: basename(dir),
+        path: safePath(dir),
+        ...scan,
+      });
+      return;
+    }
+
+    // Two ways to solve the findings: a plain agent prompt, or an MCP server
+    // that the user drops in. Both start a real run on this repository.
+    if (pathname === "/evercode/api/security/fix" && method === "POST") {
+      if (
+        !enforceRate(
+          res,
+          `ai:${currentAccount()}`,
+          AI_RATE_LIMIT,
+          AI_RATE_WINDOW_MS,
+        )
+      ) {
+        return;
+      }
+      const body = await readJson(req);
+      const dir = repoDirFor(body.path);
+      const mode = text(body.mode) === "mcp" ? "mcp" : "prompt";
+      if (mode === "mcp") {
+        if (body.mcpServers && typeof body.mcpServers === "object") {
+          const uploaded = await handleMcpUpload({
+            mcpServers: body.mcpServers,
+          });
+          const failed = uploaded.installed.filter((item) => !item.ok);
+          if (
+            uploaded.installed.length > 0 &&
+            failed.length === uploaded.installed.length
+          ) {
+            throw new Error(
+              `The MCP connector did not install: ${failed.map((item) => item.error).join("; ")}`,
+            );
+          }
+        }
+        const state = await loadState();
+        if (Object.keys(state.mcpServers ?? {}).length === 0) {
+          throw new Error(
+            "Drop in an MCP connector file first. Then run the fix again.",
+          );
+        }
+      }
+      const active = [...swarmRuns.values()].filter(
+        (run) =>
+          (run.accountId ?? ROOT_ACCOUNT) === currentAccount() &&
+          run.status === "running",
+      );
+      if (active.length >= MAX_ACTIVE_SWARMS) {
+        throw new Error(
+          `You already have ${active.length} running swarm(s). Wait for one to finish first.`,
+        );
+      }
+      const scan = await scanRepoForRisks(dir);
+      const lines = scan.findings
+        .slice(0, 40)
+        .map(
+          (item) =>
+            `- [${item.severity}] ${item.file}${item.line ? `:${item.line}` : ""} ${item.message}`,
+        );
+      const goal = [
+        `Fix the security findings in this repository (${scan.findings.length} found).`,
+        lines.length > 0
+          ? `Findings:\n${lines.join("\n")}`
+          : "No rule matched. Review sign-in, input checks, secrets and dependencies.",
+        mode === "mcp"
+          ? "Use the installed MCP tools to scan deeper and apply the fixes."
+          : "Find and fix the root cause of each issue, then run the project tests.",
+        "Do not print, copy or commit secrets. Keep the changes small and working.",
+      ].join("\n\n");
+      const run = await startSwarm({
+        backendUrl,
+        sessionKey,
+        goal,
+        workers: 1,
+        preset: "security",
+        repo: null,
+        branch: null,
+        workingDir: dir,
+      });
+      json(res, 200, { mode, run, findings: scan.findings.length });
       return;
     }
 
@@ -4143,7 +4879,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       );
     } catch (cause) {
       if (!res.headersSent) {
-        json(res, 400, { error: cause?.message ?? "Request failed." });
+        json(res, Number(cause?.status) || 400, {
+          error: cause?.message ?? "Request failed.",
+        });
       }
     }
     return true;

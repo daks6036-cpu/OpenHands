@@ -18,6 +18,7 @@ export default [
     route("providers", "routes/providers.tsx"),
     route("library", "routes/library.tsx"),
     route("agents", "routes/agent-swarm.tsx"),
+    route("security", "routes/security.tsx"),
     route("system-check", "routes/health-check.tsx"),
     route(
       "conversations/:conversationId/panel",

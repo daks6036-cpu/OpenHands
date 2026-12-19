@@ -14,6 +14,7 @@ import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { FoundationCredit } from "#/components/shared/brand/attribution";
 import { Mascot } from "#/components/shared/brand/mascot";
 import { RatingSummaryBlock } from "#/components/features/home/rating-summary";
+import { CookieConsent } from "#/components/shared/cookie-consent";
 import { BRAND, readEnv } from "#/utils/brand";
 import {
   createAccount,
@@ -1229,6 +1230,7 @@ export default function LoginPage() {
       </section>
 
       <div className="ec-scroll-line pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] bg-[color:var(--ec-acid)]/70" />
+      <CookieConsent />
     </div>
   );
 }

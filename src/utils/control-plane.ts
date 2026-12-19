@@ -384,6 +384,125 @@ export const pushRepo = (input: {
     files: number;
   }>("/git/push", { method: "POST", body: input });
 
+export interface ZipFinding {
+  level: "block" | "warn";
+  entry?: string;
+  message: string;
+}
+
+export interface ZipReport {
+  ok: boolean;
+  entries: number;
+  totalBytes: number;
+  findings: ZipFinding[];
+}
+
+export interface SecurityFinding {
+  file: string;
+  line: number;
+  rule: string;
+  severity: "high" | "medium" | "low";
+  message: string;
+}
+
+export interface SecurityScanResult {
+  repo: string;
+  path: string;
+  filesScanned: number;
+  findings: SecurityFinding[];
+  summary: { high: number; medium: number; low: number };
+}
+
+function controlHeaders(extra: Record<string, string> = {}) {
+  return {
+    "x-session-api-key": sessionKey(),
+    "x-evercode-account-token": getAccountToken(),
+    ...extra,
+  };
+}
+
+async function controlFetch(path: string, init: RequestInit = {}) {
+  return await fetch(`/evercode/api${path}`, {
+    ...init,
+    headers: controlHeaders((init.headers ?? {}) as Record<string, string>),
+  });
+}
+
+/** Upload a whole project zip. The server checks it before it is unpacked. */
+export async function uploadRepoZip(
+  name: string,
+  file: Blob,
+): Promise<{
+  repo: string;
+  path: string;
+  files: number;
+  bytes: number;
+  report: ZipReport;
+  scan: SecurityScanResult;
+}> {
+  const response = await controlFetch(
+    `/repos/upload?name=${encodeURIComponent(name)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/zip" },
+      body: file,
+    },
+  );
+  const raw = await response.text();
+  let body: unknown = null;
+  try {
+    body = raw ? JSON.parse(raw) : null;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const message = (body as { error?: string } | null)?.error;
+    throw new Error(message ?? `The upload failed (${response.status}).`);
+  }
+  return body as {
+    repo: string;
+    path: string;
+    files: number;
+    bytes: number;
+    report: ZipReport;
+    scan: SecurityScanResult;
+  };
+}
+
+/** Download the current repository folder, with fixes, as a zip file. */
+export async function downloadRepoZip(path: string): Promise<Blob> {
+  const response = await controlFetch(
+    `/repos/download?path=${encodeURIComponent(path)}`,
+  );
+  if (!response.ok) {
+    const raw = await response.text();
+    let message = `The download failed (${response.status}).`;
+    try {
+      message = (JSON.parse(raw) as { error?: string }).error ?? message;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new Error(message);
+  }
+  return await response.blob();
+}
+
+export const scanRepo = (path: string) =>
+  call<SecurityScanResult>("/security/scan", {
+    method: "POST",
+    body: { path },
+  });
+
+export const fixSecurity = (input: {
+  path: string;
+  mode: "prompt" | "mcp";
+  mcpServers?: Record<string, unknown>;
+}) =>
+  call<{ mode: string; run: SwarmRun; findings: number }>("/security/fix", {
+    method: "POST",
+    body: input,
+  });
+
 export const detectAgentClis = () =>
   call<{
     agents: { id: string; label: string; command: string; version: string }[];

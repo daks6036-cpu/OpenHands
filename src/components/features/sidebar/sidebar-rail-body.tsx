@@ -13,6 +13,7 @@ import {
   Plus,
   Server,
   Settings,
+  ShieldCheck,
   FolderKanban,
 } from "lucide-react";
 import { OpenHandsLogoButton } from "#/components/shared/buttons/openhands-logo-button";
@@ -332,6 +333,13 @@ export function SidebarRailBody({
                 icon={<Factory width={ICON_SIZE} height={ICON_SIZE} />}
               />
             )}
+            <SidebarNavLink
+              to="/security"
+              label="Security scan"
+              testId="sidebar-security-link"
+              collapsed={collapsed}
+              icon={<ShieldCheck width={ICON_SIZE} height={ICON_SIZE} />}
+            />
             <SidebarNavLink
               to="/system-check"
               label="System check"

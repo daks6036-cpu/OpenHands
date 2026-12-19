@@ -244,6 +244,8 @@ const STD_SECURITY_HEADERS = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Cross-Origin-Resource-Policy": "same-origin",
   "X-Permitted-Cross-Domain-Policies": "none",
+  // DNS protection: stop the browser from prefetching or resolving extra hosts.
+  "X-DNS-Prefetch-Control": "off",
   // Report-only for now: it watches without blocking the app's own scripts.
   "Content-Security-Policy-Report-Only":
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
@@ -256,7 +258,10 @@ let openRequests = 0;
 
 const server = createServer(async (req, res) => {
   if (openRequests >= MAX_OPEN_REQUESTS) {
-    res.writeHead(503, { "content-type": "text/plain; charset=utf-8", "retry-after": "5" });
+    res.writeHead(503, {
+      "content-type": "text/plain; charset=utf-8",
+      "retry-after": "5",
+    });
     res.end("The server is busy. Try again in a moment.");
     return;
   }
@@ -268,7 +273,10 @@ const server = createServer(async (req, res) => {
     res.setHeader(name, value);
   }
   if (req.headers["x-forwarded-proto"] === "https") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    res.setHeader(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains",
+    );
   }
   req.setTimeout(60_000, () => {
     if (!res.headersSent) res.writeHead(408).end();
@@ -309,16 +317,13 @@ const server = createServer(async (req, res) => {
 
   const accept = req.headers["accept-encoding"] ?? "";
   const useBrotli = COMPRESSIBLE.has(ext) && /\bbr\b/.test(accept);
-  const useGzip = !useBrotli && COMPRESSIBLE.has(ext) && /\bgzip\b/.test(accept);
+  const useGzip =
+    !useBrotli && COMPRESSIBLE.has(ext) && /\bgzip\b/.test(accept);
 
   if (ext === ".html") {
     // Inject the launcher session key before any app code runs.
     const index = await injectedIndexHtml(filePath);
-    const body = useBrotli
-      ? index.brotli
-      : useGzip
-        ? index.gzip
-        : index.html;
+    const body = useBrotli ? index.brotli : useGzip ? index.gzip : index.html;
     if (useBrotli || useGzip) {
       headers["Content-Encoding"] = useBrotli ? "br" : "gzip";
     }
@@ -339,7 +344,10 @@ const server = createServer(async (req, res) => {
 
   try {
     if (useBrotli || useGzip) {
-      const body = await compressedBody(filePath, useBrotli ? "brotli" : "gzip");
+      const body = await compressedBody(
+        filePath,
+        useBrotli ? "brotli" : "gzip",
+      );
       headers["Content-Encoding"] = useBrotli ? "br" : "gzip";
       headers["Content-Length"] = body.length;
       res.writeHead(200, headers);
@@ -372,7 +380,9 @@ server.on("upgrade", (req, socket, head) => {
 
 server.listen(port, host, () => {
   console.log(`[preview] Agent Canvas served from ${root}`);
-  console.log(`[preview] http://${host === "0.0.0.0" ? "localhost" : host}:${port}/`);
+  console.log(
+    `[preview] http://${host === "0.0.0.0" ? "localhost" : host}:${port}/`,
+  );
   for (const [prefix, target] of Object.entries(routes)) {
     console.log(`[preview] proxy ${prefix} -> ${target}`);
   }

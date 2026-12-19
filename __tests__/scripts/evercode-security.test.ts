@@ -17,7 +17,11 @@ let currentTotp: (secret: string, stepOffset?: number) => string;
 const SESSION_KEY = "test-session-key";
 const stateDir = mkdtempSync(join(tmpdir(), "evercode-security-"));
 
-type Handle = Awaited<ReturnType<typeof buildHandle>>;
+type Handle = Awaited<
+  ReturnType<
+    typeof import("../../scripts/evercode-control-plane.mjs").createControlPlane
+  >
+>;
 
 async function call(
   handle: Handle,
@@ -70,15 +74,6 @@ async function call(
   const url = new URL(`http://example.test${path}`);
   await handle(req as never, res as never, url);
   return { status, headers, body: payload ? JSON.parse(payload) : null };
-}
-
-async function buildHandle() {
-  const mod = await import("../../scripts/evercode-control-plane.mjs");
-  return mod.createControlPlane({
-    backendUrl: "http://127.0.0.1:9",
-    sessionKey: SESSION_KEY,
-    projectRoot: stateDir,
-  });
 }
 
 async function makeAccount(
@@ -264,7 +259,7 @@ describe("evercode security hardening", () => {
   it("rate limits sign-in attempts per address", async () => {
     const ip = "203.0.113.50";
     let got429 = false;
-    for (let i = 0; i < 45; i += 1) {
+    for (let i = 0; i < 70; i += 1) {
       const result = await call(
         handle,
         "POST",

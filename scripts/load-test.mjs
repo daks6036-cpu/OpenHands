@@ -17,7 +17,8 @@ const arg = (name, fallback) => {
 const base = arg("url", "http://127.0.0.1:3000");
 const total = Number.parseInt(arg("requests", "200"), 10);
 const concurrency = Number.parseInt(arg("concurrency", "20"), 10);
-const paths = ["/login", "/evercode/api/ratings"];
+const single = arg("path", "");
+const paths = single ? [single] : ["/login", "/evercode/api/ratings"];
 
 const results = {};
 const latencies = [];
@@ -46,12 +47,14 @@ const started = performance.now();
 await Promise.all(Array.from({ length: concurrency }, () => worker()));
 const seconds = (performance.now() - started) / 1000;
 latencies.sort((a, b) => a - b);
-const pct = (p) => latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * p))];
+const pct = (p) =>
+  latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * p))];
 
 console.log(
   JSON.stringify(
     {
       url: base,
+      paths,
       requests: total,
       concurrency,
       seconds: Number(seconds.toFixed(2)),
@@ -59,6 +62,7 @@ console.log(
       statuses: results,
       p50Ms: Number(pct(0.5).toFixed(1)),
       p95Ms: Number(pct(0.95).toFixed(1)),
+      p99Ms: Number(pct(0.99).toFixed(1)),
       maxMs: Number(latencies[latencies.length - 1].toFixed(1)),
     },
     null,
