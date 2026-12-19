@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   ArrowRight,
@@ -14,7 +14,7 @@ import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { FoundationCredit } from "#/components/shared/brand/attribution";
 import { Mascot } from "#/components/shared/brand/mascot";
 import { RatingSummaryBlock } from "#/components/features/home/rating-summary";
-import { BRAND } from "#/utils/brand";
+import { BRAND, readEnv } from "#/utils/brand";
 import {
   createAccount,
   createGuestSession,
@@ -162,6 +162,61 @@ export default function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [oauthSetup, setOauthSetup] = useState<"google" | "apple" | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const turnstileBox = useRef<HTMLDivElement | null>(null);
+  const turnstileSiteKey = useMemo(() => {
+    const env = import.meta.env as unknown as Record<
+      string,
+      string | undefined
+    >;
+    return readEnv(env.VITE_TURNSTILE_SITE_KEY);
+  }, []);
+
+  useEffect(() => {
+    if (!turnstileSiteKey || step !== "account") return;
+    let cancelled = false;
+    const render = () => {
+      const box = turnstileBox.current;
+      const api = (
+        window as unknown as {
+          turnstile?: {
+            render: (
+              el: HTMLElement,
+              options: Record<string, unknown>,
+            ) => string;
+          };
+        }
+      ).turnstile;
+      if (cancelled || !box || !api || box.dataset.rendered === "1") return;
+      box.dataset.rendered = "1";
+      api.render(box, {
+        sitekey: turnstileSiteKey,
+        callback: (token: string) => setTurnstileToken(token),
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => setTurnstileToken(""),
+      });
+    };
+    const existing = document.querySelector<HTMLScriptElement>(
+      "script[data-turnstile]",
+    );
+    if (existing) {
+      render();
+      existing.addEventListener("load", render, { once: true });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const script = document.createElement("script");
+    script.src =
+      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.dataset.turnstile = "1";
+    script.addEventListener("load", render, { once: true });
+    document.head.appendChild(script);
+    return () => {
+      cancelled = true;
+    };
+  }, [step, turnstileSiteKey]);
 
   // Step 2: API key
   const [server, setServer] = useState<ControlPlaneState | null>(null);
@@ -306,6 +361,7 @@ export default function LoginPage() {
             email: cleanEmail,
             passphrase,
             totp: totp.trim() || undefined,
+            turnstileToken: turnstileToken || undefined,
           });
           token = result.token;
           serverAccount = {
@@ -333,6 +389,7 @@ export default function LoginPage() {
             passphrase,
             provider: localAccount.provider,
             ageConfirmed: true,
+            turnstileToken: turnstileToken || undefined,
           });
           token = created.token;
           serverAccount = {
@@ -370,6 +427,7 @@ export default function LoginPage() {
           passphrase,
           provider: "email",
           ageConfirmed: true,
+          turnstileToken: turnstileToken || undefined,
         });
         setAccountToken(created.token);
       } catch (cause) {
@@ -379,6 +437,7 @@ export default function LoginPage() {
           email: cleanEmail,
           passphrase,
           totp: totp.trim() || undefined,
+          turnstileToken: turnstileToken || undefined,
         });
         setAccountToken(signedIn.token);
       }
@@ -396,7 +455,7 @@ export default function LoginPage() {
   const handleGuest = async () => {
     setError(null);
     try {
-      const result = await guestAccount();
+      const result = await guestAccount(turnstileToken || undefined);
       setAccountToken(result.token);
       createGuestSession();
       navigate("/conversations", { replace: true });
@@ -754,6 +813,14 @@ export default function LoginPage() {
                     I confirm that I am 13 years old or older.
                   </label>
                 )}
+
+                {turnstileSiteKey ? (
+                  <div
+                    ref={turnstileBox}
+                    data-testid="login-turnstile"
+                    className="min-h-[65px]"
+                  />
+                ) : null}
 
                 {error ? (
                   <p
@@ -1174,6 +1241,12 @@ function Links() {
       </Link>
       <Link to="/integrations" className="hover:text-[color:var(--ec-bone)]">
         Integrations
+      </Link>
+      <Link to="/privacy" className="hover:text-[color:var(--ec-bone)]">
+        Privacy
+      </Link>
+      <Link to="/terms" className="hover:text-[color:var(--ec-bone)]">
+        Terms
       </Link>
       <span>{BRAND.supportEmail}</span>
     </div>

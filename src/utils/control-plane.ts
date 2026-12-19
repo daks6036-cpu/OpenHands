@@ -419,6 +419,7 @@ export const registerAccount = (input: {
   passphrase: string;
   provider?: string;
   ageConfirmed: boolean;
+  turnstileToken?: string;
 }) =>
   call<{ account: AccountInfo; token: string }>("/accounts/register", {
     method: "POST",
@@ -429,6 +430,7 @@ export const loginAccount = (input: {
   email: string;
   passphrase: string;
   totp?: string;
+  turnstileToken?: string;
 }) =>
   call<{ account: AccountInfo; token: string }>("/accounts/login", {
     method: "POST",
@@ -472,9 +474,10 @@ export const getAlerts = () =>
 export const setAlerts = (input: Partial<AlertSettings>) =>
   call<{ settings: AlertSettings }>("/alerts", { method: "POST", body: input });
 
-export const guestAccount = () =>
+export const guestAccount = (turnstileToken?: string) =>
   call<{ account: AccountInfo; token: string }>("/accounts/guest", {
     method: "POST",
+    body: turnstileToken ? { turnstileToken } : undefined,
   });
 
 export const oauthAccount = (input: {

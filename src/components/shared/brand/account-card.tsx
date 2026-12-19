@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { LogOut, ShieldCheck, Trash2 } from "lucide-react";
 import {
   clearLocalVault,
@@ -277,6 +277,14 @@ export function AccountCard() {
           {note}
         </p>
       ) : null}
+      <div className="ec-mono mt-4 flex flex-wrap gap-4 border-t border-[color:var(--ec-line)] pt-3 text-[10.5px] uppercase tracking-[0.12em] text-[color:var(--ec-bone-faint)]">
+        <Link to="/privacy" className="hover:text-[color:var(--ec-bone)]">
+          Privacy policy
+        </Link>
+        <Link to="/terms" className="hover:text-[color:var(--ec-bone)]">
+          Terms of use
+        </Link>
+      </div>
     </section>
   );
 }

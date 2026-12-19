@@ -621,6 +621,8 @@ export default [
     // wins over the host design-system blocks above.
     files: [
       "src/routes/login.tsx",
+      "src/routes/privacy.tsx",
+      "src/routes/terms.tsx",
       "src/routes/providers.tsx",
       "src/routes/agent-swarm.tsx",
       "src/routes/library.tsx",

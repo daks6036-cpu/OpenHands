@@ -8,6 +8,8 @@ import {
 export default [
   // Full-screen surface: no sidebar, no app chrome.
   route("login", "routes/login.tsx"),
+  route("privacy", "routes/privacy.tsx"),
+  route("terms", "routes/terms.tsx"),
   layout("routes/root-layout.tsx", [
     index("routes/index-home.tsx"),
     route("conversations", "routes/home.tsx"),

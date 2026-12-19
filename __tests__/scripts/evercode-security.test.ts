@@ -1,10 +1,5 @@
 import { Readable } from "node:stream";
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,7 +31,9 @@ async function call(
   } = {},
 ) {
   const req = Readable.from(
-    options.body === undefined ? [] : [Buffer.from(JSON.stringify(options.body))],
+    options.body === undefined
+      ? []
+      : [Buffer.from(JSON.stringify(options.body))],
   ) as unknown as {
     method: string;
     headers: Record<string, string>;
@@ -89,15 +86,20 @@ async function makeAccount(
   ip: string,
   address = `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@example.com`,
 ) {
-  const created = await call(handle, "POST", "/evercode/api/accounts/register", {
-    ip,
-    body: {
-      email: address,
-      name: "Test User",
-      passphrase: "correct-horse-1",
-      ageConfirmed: true,
+  const created = await call(
+    handle,
+    "POST",
+    "/evercode/api/accounts/register",
+    {
+      ip,
+      body: {
+        email: address,
+        name: "Test User",
+        passphrase: "correct-horse-1",
+        ageConfirmed: true,
+      },
     },
-  });
+  );
   expect(created.status).toBe(200);
   return {
     email: address,
@@ -132,18 +134,25 @@ describe("evercode security hardening", () => {
     expect(result.status).toBe(200);
     expect(result.headers["x-content-type-options"]).toBe("nosniff");
     expect(result.headers["x-frame-options"]).toBe("DENY");
-    expect(result.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(result.headers["referrer-policy"]).toBe(
+      "strict-origin-when-cross-origin",
+    );
   });
 
   it("needs an age confirmation to sign up", async () => {
     const ip = "203.0.113.2";
-    const missing = await call(handle, "POST", "/evercode/api/accounts/register", {
-      ip,
-      body: {
-        email: `age-${Date.now()}@example.com`,
-        passphrase: "long-enough-1",
+    const missing = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/register",
+      {
+        ip,
+        body: {
+          email: `age-${Date.now()}@example.com`,
+          passphrase: "long-enough-1",
+        },
       },
-    });
+    );
     expect(missing.status).toBe(400);
     expect(String(missing.body.error)).toMatch(/13/);
     const no = await call(handle, "POST", "/evercode/api/accounts/register", {
@@ -157,40 +166,83 @@ describe("evercode security hardening", () => {
     expect(no.status).toBe(400);
   });
 
+  it("asks for a human check when Turnstile is on", async () => {
+    process.env.TURNSTILE_SECRET_KEY = "test-secret";
+    try {
+      const result = await call(
+        handle,
+        "POST",
+        "/evercode/api/accounts/register",
+        {
+          ip: "203.0.113.9",
+          body: {
+            email: `cap-${Date.now()}@example.com`,
+            passphrase: "long-enough-1",
+            ageConfirmed: true,
+          },
+        },
+      );
+      expect(result.status).toBe(400);
+      expect(String(result.body.error)).toMatch(/human check/i);
+    } finally {
+      delete process.env.TURNSTILE_SECRET_KEY;
+    }
+  });
+
   it("turns on two-factor sign-in and needs the code at login", async () => {
     const ip = "203.0.113.3";
     const account = await makeAccount(handle, ip);
-    const setup = await call(handle, "POST", "/evercode/api/accounts/2fa/setup", {
-      ip,
-      token: account.token,
-    });
+    const setup = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/2fa/setup",
+      {
+        ip,
+        token: account.token,
+      },
+    );
     expect(setup.status).toBe(200);
     expect(setup.body.secret).toMatch(/^[A-Z2-7]{16,}$/);
     expect(setup.body.otpauthUrl).toContain("otpauth://totp/");
 
-    const enabled = await call(handle, "POST", "/evercode/api/accounts/2fa/enable", {
-      ip,
-      token: account.token,
-      body: { code: currentTotp(setup.body.secret) },
-    });
+    const enabled = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/2fa/enable",
+      {
+        ip,
+        token: account.token,
+        body: { code: currentTotp(setup.body.secret) },
+      },
+    );
     expect(enabled.status).toBe(200);
     expect(enabled.body.account.totpEnabled).toBe(true);
 
-    const withoutCode = await call(handle, "POST", "/evercode/api/accounts/login", {
-      ip,
-      body: { email: account.email, passphrase: "correct-horse-1" },
-    });
+    const withoutCode = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/login",
+      {
+        ip,
+        body: { email: account.email, passphrase: "correct-horse-1" },
+      },
+    );
     expect(withoutCode.status).toBe(400);
     expect(String(withoutCode.body.error)).toMatch(/authenticator|6-digit/i);
 
-    const withCode = await call(handle, "POST", "/evercode/api/accounts/login", {
-      ip,
-      body: {
-        email: account.email,
-        passphrase: "correct-horse-1",
-        totp: currentTotp(setup.body.secret),
+    const withCode = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/login",
+      {
+        ip,
+        body: {
+          email: account.email,
+          passphrase: "correct-horse-1",
+          totp: currentTotp(setup.body.secret),
+        },
       },
-    });
+    );
     expect(withCode.status).toBe(200);
     expect(typeof withCode.body.token).toBe("string");
   });
@@ -213,10 +265,15 @@ describe("evercode security hardening", () => {
     const ip = "203.0.113.50";
     let got429 = false;
     for (let i = 0; i < 45; i += 1) {
-      const result = await call(handle, "POST", "/evercode/api/accounts/login", {
-        ip,
-        body: { email: "nobody@example.com", passphrase: "wrong-pass-1" },
-      });
+      const result = await call(
+        handle,
+        "POST",
+        "/evercode/api/accounts/login",
+        {
+          ip,
+          body: { email: "nobody@example.com", passphrase: "wrong-pass-1" },
+        },
+      );
       if (result.status === 429) {
         got429 = true;
         break;
@@ -254,11 +311,16 @@ describe("evercode security hardening", () => {
       body: { passphrase: "wrong-pass-1" },
     });
     expect(wrong.status).toBe(400);
-    const removed = await call(handle, "POST", "/evercode/api/accounts/delete", {
-      ip,
-      token: account.token,
-      body: { passphrase: "correct-horse-1" },
-    });
+    const removed = await call(
+      handle,
+      "POST",
+      "/evercode/api/accounts/delete",
+      {
+        ip,
+        token: account.token,
+        body: { passphrase: "correct-horse-1" },
+      },
+    );
     expect(removed.status).toBe(200);
     expect(removed.body.deleted).toBe(true);
     const after = await call(handle, "GET", "/evercode/api/state", {
@@ -286,7 +348,11 @@ describe("evercode security hardening", () => {
     const local = await call(handle, "POST", "/evercode/api/keys", {
       ip,
       token: account.token,
-      body: { provider: "ollama", apiKey: "", baseUrl: "http://127.0.0.1:9/v1" },
+      body: {
+        provider: "ollama",
+        apiKey: "",
+        baseUrl: "http://127.0.0.1:9/v1",
+      },
     });
     expect(local.status).toBe(200);
   });

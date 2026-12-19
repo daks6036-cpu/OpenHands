@@ -757,19 +757,34 @@ async function pickHealthyProvider(backendUrl, sessionKey) {
   return { provider: null, attempts };
 }
 
+/**
+ * Model name for the Agent Server (litellm). Local and custom servers speak
+ * the OpenAI-compatible API, so their models need the `openai/` prefix.
+ * Without it litellm rejects the run with "LLM Provider NOT provided".
+ */
+function agentModel(provider) {
+  const model = provider.model;
+  if (!model) return model;
+  const entry = PROVIDER_CATALOG.find((item) => item.id === provider.provider);
+  if ((entry?.local || entry?.id === "custom") && !model.startsWith("openai/")) {
+    return `openai/${model}`;
+  }
+  return model;
+}
+
 async function applyProvider(backendUrl, sessionKey, provider) {
   const apiKey = await open(provider.sealedKey);
   await agent(backendUrl, sessionKey, "/api/settings", {
     method: "PATCH",
     body: {
       misc_settings_diff: {
-        llm_model: provider.model,
+        llm_model: agentModel(provider),
         llm_api_key: apiKey,
         ...(provider.baseUrl ? { llm_base_url: provider.baseUrl } : {}),
       },
     },
   });
-  return provider.model;
+  return agentModel(provider);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1023,7 +1038,7 @@ async function buildAgentConfig(provider, backendUrl, sessionKey) {
   const mcpConfig = settings?.agent_settings?.mcp_config;
   return {
     llm: {
-      model: provider.model,
+      model: agentModel(provider),
       api_key: apiKey,
       ...(provider.baseUrl ? { base_url: provider.baseUrl } : {}),
     },
@@ -1066,7 +1081,7 @@ async function resolveRunner(backendUrl, sessionKey) {
   const chosen = await pickHealthyProvider(backendUrl, sessionKey);
   if (chosen.provider) {
     return {
-      model: chosen.provider.model,
+      model: agentModel(chosen.provider),
       label: chosen.provider.label,
       agentConfig: await buildAgentConfig(chosen.provider, backendUrl, sessionKey),
       attempts: chosen.attempts,
@@ -2446,7 +2461,33 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     };
     const emailRule = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+    // Optional bot check. It runs only when TURNSTILE_SECRET_KEY is set, so
+    // local and self-hosted installs keep working without a Cloudflare key.
+    const verifyTurnstile = async (body) => {
+      const secret = text(process.env.TURNSTILE_SECRET_KEY);
+      if (!secret) return;
+      const token = text(body?.turnstileToken);
+      if (!token) throw new Error("Complete the human check before you continue.");
+      const form = new URLSearchParams({
+        secret,
+        response: token,
+        remoteip: clientIp(req),
+      });
+      const { response, json: result } = await fetchJson(
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        },
+      );
+      if (!response.ok || result?.success !== true) {
+        throw new Error("The human check failed. Reload the page and try again.");
+      }
+    };
+
     if (pathname === "/evercode/api/accounts/register" && method === "POST") {
+      await verifyTurnstile(body);
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
       if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
@@ -2478,6 +2519,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/accounts/login" && method === "POST") {
+      await verifyTurnstile(body);
       const email = text(body.email).toLowerCase();
       const passphrase = String(body.passphrase ?? "");
       if (!emailRule.test(email)) throw new Error("Enter a valid email address.");
@@ -2632,6 +2674,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     }
 
     if (pathname === "/evercode/api/accounts/guest" && method === "POST") {
+      await verifyTurnstile(body);
       const id = randomUUID();
       const salt = randomBytes(16).toString("hex");
       const account = {
