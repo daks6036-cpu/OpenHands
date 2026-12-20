@@ -30,8 +30,16 @@
   font-family:
     -apple-system, "SF Pro", BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background-image:
-    radial-gradient(55% 45% at 10% 0%, rgba(215, 255, 62, 0.08), transparent 70%),
-    radial-gradient(45% 40% at 100% 8%, rgba(255, 122, 69, 0.06), transparent 70%);
+    radial-gradient(
+      55% 45% at 10% 0%,
+      rgba(215, 255, 62, 0.08),
+      transparent 70%
+    ),
+    radial-gradient(
+      45% 40% at 100% 8%,
+      rgba(255, 122, 69, 0.06),
+      transparent 70%
+    );
   background-size: 170% 170%;
   animation: ec-drift 24s ease-in-out infinite alternate;
 }
@@ -925,6 +933,27 @@
   }
 }
 
+.ec-mascot-hop {
+  opacity: 0;
+  transform-origin: 140px 140px;
+  pointer-events: none;
+  animation: ec-mascot-hop 760ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes ec-mascot-hop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) rotate(-12deg);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22) rotate(10deg);
+  }
+}
+
 .ec-mascot-burst {
   opacity: 0;
   transform-origin: 140px 140px;
@@ -1122,7 +1151,12 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(115deg, transparent 35%, rgba(215, 255, 62, 0.1) 50%, transparent 65%);
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(215, 255, 62, 0.1) 50%,
+    transparent 65%
+  );
   transform: translateX(-120%);
   animation: ec-shine 7s ease-in-out infinite;
   pointer-events: none;
@@ -1271,6 +1305,7 @@
     animation: none;
   }
 
+  .ec-mascot-hop,
   .ec-mascot-burst {
     display: none;
   }

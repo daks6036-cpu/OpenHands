@@ -270,14 +270,37 @@ export function createSession(account: Account): Session {
   return session;
 }
 
-/** A guest session keeps the app usable without handing over an identity. */
-export function createGuestSession(): Session {
-  const account: Account = {
-    email: "guest@local",
+/**
+ * A guest account keeps the app usable without handing over an identity.
+ *
+ * The account record is created too, so the browser has a real account and
+ * the control plane can match the page's account token to the same identity.
+ */
+export const GUEST_EMAIL = "guest@smartoai.local";
+
+const GUEST_PASSPHRASE = "guest-local-vault";
+
+export function createGuestAccount(): Account {
+  return {
+    email: GUEST_EMAIL,
     name: "Guest",
     provider: "guest",
     createdAt: new Date().toISOString(),
   };
+}
+
+export async function createGuestSession(): Promise<Session> {
+  // A guest keeps a real account record and a sealed vault, not only a
+  // session. That way the server token on the page matches the identity the
+  // browser already knows, and the page can save keys for the guest too.
+  const account = createGuestAccount();
+  writeJson(storage(), ACCOUNT_STORAGE_KEY, account);
+  const salt = bytesToBase64(window.crypto.getRandomValues(new Uint8Array(16)));
+  const key = await deriveKey(GUEST_PASSPHRASE, base64ToBytes(salt));
+  writeJson(storage(), VAULT_STORAGE_KEY, await seal({}, key, salt));
+  unlockedKeys = {};
+  unlockedKey = key;
+  unlockedSalt = salt;
   return createSession(account);
 }
 

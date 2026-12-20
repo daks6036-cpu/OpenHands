@@ -507,6 +507,24 @@ export function Mascot({ size = 220, className, simple = false }: MascotProps) {
           />
         </g>
       ) : null}
+      {booping && (
+        <g key={boopKey} className="ec-mascot-hop">
+          <circle
+            cx="140"
+            cy="172"
+            r="30"
+            fill="none"
+            stroke="rgba(242,239,231,0.2)"
+          />
+          <circle
+            cx="140"
+            cy="140"
+            r="112"
+            fill="none"
+            stroke="rgba(215,255,62,0.28)"
+          />
+        </g>
+      )}
     </svg>
   );
 }

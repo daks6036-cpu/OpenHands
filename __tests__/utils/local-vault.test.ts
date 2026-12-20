@@ -88,10 +88,14 @@ describe("local key vault", () => {
     expect(isVaultUnlocked()).toBe(false);
   });
 
-  it("gives a guest a usable session without an account", () => {
-    const session = createGuestSession();
+  it("gives a guest a usable account and session", async () => {
+    const session = await createGuestSession();
     expect(session.guest).toBe(true);
     expect(getSession()?.provider).toBe("guest");
-    expect(hasVault()).toBe(false);
+    expect(getSession()?.email).toBe("guest@smartoai.local");
+    // A guest has a real account record too, so the server token matches it.
+    expect(getAccount()?.email).toBe("guest@smartoai.local");
+    expect(getAccount()?.provider).toBe("guest");
+    expect(hasVault()).toBe(true);
   });
 });
