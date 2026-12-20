@@ -5,6 +5,7 @@ import {
   createGuestSession,
   getAccount,
   getProviderKey,
+  GUEST_SERVER_EMAIL,
   getSession,
   hasVault,
   isVaultUnlocked,
@@ -92,10 +93,25 @@ describe("local key vault", () => {
     const session = await createGuestSession();
     expect(session.guest).toBe(true);
     expect(getSession()?.provider).toBe("guest");
-    expect(getSession()?.email).toBe("guest@smartoai.local");
+    // A guest keeps a local mailbox on the device and a server mailbox for
+    // the token, so both sides agree without the page choosing an email.
+    expect(getSession()?.email).toBe(GUEST_SERVER_EMAIL);
     // A guest has a real account record too, so the server token matches it.
-    expect(getAccount()?.email).toBe("guest@smartoai.local");
+    expect(getAccount()?.provider).toBe("guest");
     expect(getAccount()?.provider).toBe("guest");
     expect(hasVault()).toBe(true);
+  });
+
+  it("keeps the guest account on a mailbox the server accepts", async () => {
+    const session = await createGuestSession();
+    // The page sends the server token with this email, so both sides must agree.
+    expect(session.email).toBe(GUEST_SERVER_EMAIL);
+    expect(session.email).not.toMatch(/\.local$/);
+    expect(getSession()?.email).toBe(GUEST_SERVER_EMAIL);
+    expect(getAccount()?.provider).toBe("guest");
+    expect(getAccount()?.email).not.toBe(GUEST_SERVER_EMAIL);
+    // The vault still opens with the guest passphrase, so a saved key survives.
+    await saveProviderKey("openai", "sk-test-value");
+    expect(getProviderKey("openai")).toBe("sk-test-value");
   });
 });

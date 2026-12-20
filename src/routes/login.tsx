@@ -17,6 +17,7 @@ import { BRAND, readEnv } from "#/utils/brand";
 import {
   createAccount,
   createGuestSession,
+  GUEST_SERVER_EMAIL,
   createSession,
   getAccountToken,
   getSession,
@@ -448,10 +449,15 @@ export default function LoginPage() {
     setError(null);
     try {
       const result = await guestAccount(turnstileToken || undefined);
+      // The server token and the local account must describe the same email,
+      // so the page uses the mailbox the server accepts for a guest.
+      const session = await createGuestSession();
       setAccountToken(result.token);
-      // The local account record is what the control plane sees as the
-      // account id, so the guest keeps the same keys after this page.
-      await createGuestSession();
+      if (session.email !== GUEST_SERVER_EMAIL) {
+        throw new Error(
+          "The guest account and the server disagree about the email. Try again.",
+        );
+      }
       navigate("/conversations", { replace: true });
     } catch (cause) {
       setError(

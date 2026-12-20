@@ -278,6 +278,12 @@ export function createSession(account: Account): Session {
  */
 export const GUEST_EMAIL = "guest@smartoai.local";
 
+/**
+ * The mailbox the server sees for a guest. The server rejects .local addresses,
+ * and a guest should not need to pick an email, so the app owns this one.
+ */
+export const GUEST_SERVER_EMAIL = "guest@smartoai.app";
+
 const GUEST_PASSPHRASE = "guest-local-vault";
 
 export function createGuestAccount(): Account {
@@ -301,7 +307,9 @@ export async function createGuestSession(): Promise<Session> {
   unlockedKeys = {};
   unlockedKey = key;
   unlockedSalt = salt;
-  return createSession(account);
+  // The server does not accept an email ending in .local. Use a public mailbox
+  // for that one account, so the token and the page agree.
+  return createSession({ ...account, email: GUEST_SERVER_EMAIL });
 }
 
 export function getSession(): Session | null {
