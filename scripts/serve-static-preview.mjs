@@ -246,7 +246,11 @@ async function resolveFile(urlPath) {
 
 const STD_SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
+  // Opt out only to show the app inside another page, such as a live preview:
+  // a page that frames the app can trick a visitor into clicking in it.
+  ...(process.env.EVERCODE_ALLOW_FRAMING === "1"
+    ? {}
+    : { "X-Frame-Options": "DENY" }),
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Cross-Origin-Resource-Policy": "same-origin",

@@ -220,13 +220,14 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-These environment variables limit what the loops can spend:
+These environment variables change the limits and defaults:
 
-| Variable                            | Default       | Meaning                                   |
-| ----------------------------------- | ------------- | ----------------------------------------- |
-| `EVERCODE_LOOP_RUNS_PER_DAY`        | `200`         | Runs per loop and UTC day                 |
-| `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the loop goes on |
-| `EVERCODE_STATE_DIR`                | `~/.evercode` | Accounts, encrypted keys and saved loops  |
+| Variable                            | Default       | Meaning                                      |
+| ----------------------------------- | ------------- | -------------------------------------------- |
+| `EVERCODE_LOOP_RUNS_PER_DAY`        | `200`         | Runs per loop and UTC day                    |
+| `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the loop goes on    |
+| `EVERCODE_STATE_DIR`                | `~/.evercode` | Accounts, encrypted keys and saved loops     |
+| `EVERCODE_ALLOW_FRAMING`            | off           | `1` lets other sites show the app in a frame |
 
 > [!WARNING]
 > `serve:real` gives its API key to every visitor, and the agent runs commands
