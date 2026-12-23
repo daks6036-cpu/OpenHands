@@ -1,187 +1,206 @@
 /**
- * Preview stack: real Agent Server + compressed static frontend.
+ * Unattended stack: Agent Server + automation service + production frontend.
  *
- * Starts the released `openhands-agent-server` (via uvx, the same command the
- * dev launchers build) on 127.0.0.1:18000, then serves the production build
- * through scripts/serve-static-preview.mjs on 0.0.0.0:3000 and proxies the
- * API, sockets and server-info paths to it. The frontend keeps the Brotli/Gzip
- * and immutable-cache behaviour of the preview server while conversations run
- * on the real backend.
+ * Starts the released `openhands-agent-server` and `openhands-automation` (via
+ * uvx, with the same commands the other launchers build) on 127.0.0.1, then
+ * serves the production build through scripts/serve-static-preview.mjs and
+ * proxies the API to them. scripts/serve-static-preview.mjs also hosts the
+ * control plane, which runs the 24/7 loops and swarms.
  *
- * Requirements: an LLM key, entered in the app (Settings / onboarding) or in
- * .env. The agent-server starts without one; conversations then fail at the
- * first model call.
+ * Every service is supervised: one that exits, or stops answering, is started
+ * again on its own while the others keep running.
  *
- * Usage: npm run serve:real [-- --port 3000]
+ * The page hands its API key to every visitor, and the agent runs commands
+ * without asking. Who can open the port can therefore run commands on this
+ * machine. Use `--host 127.0.0.1`, or put a sign-in in front of it.
+ *
+ * Requirements: `npm run build`, and an LLM key entered in the app. The stack
+ * starts without a key; agent runs then report that no model is available.
+ *
+ * Usage: npm run serve:real [-- --port 3000] [--host 0.0.0.0]
  */
 
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 
+import { isLoopbackBind } from "./bind-host.mjs";
 import {
-  buildAgentServerCommand,
-  buildAgentServerEnv,
-  buildSafeDevConfig,
-} from "./dev-safe.mjs";
-import { signalProcessTree } from "./dev-process-utils.mjs";
+  getProcessTreeSpawnOptions,
+  resolveWindowsCommand,
+} from "./dev-process-utils.mjs";
+import {
+  buildAgentServerLaunch,
+  buildAutomationLaunch,
+  buildAutomationRuntimeServicesInfo,
+  buildConfig,
+  buildRouteArgs,
+  checkPrerequisites,
+  ensureDirectories,
+  getAgentServerBaseUrl,
+  getLocalServiceRoutes,
+  parseAgentServerLogLine,
+  resolveAutomationKvSecret,
+  seedAutomationSecret,
+} from "./dev-with-automation.mjs";
+import { answers, superviseProcess } from "./service-supervisor.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const buildDir = join(projectRoot, "build");
 const argv = process.argv.slice(2);
 const argValue = (name, fallback) => {
   const i = argv.indexOf(`--${name}`);
   return i === -1 ? fallback : argv[i + 1];
 };
 
-const previewPort = Number.parseInt(
-  argValue("port", process.env.PORT || "3000"),
-  10,
-);
-const agentServerPort = Number.parseInt(
-  process.env.OH_CANVAS_SAFE_BACKEND_PORT || "18000",
-  10,
-);
-
-// uvx installs into ~/.local/bin, which a non-login shell may not have on PATH.
-const pathWithUv = `${join(homedir(), ".local", "bin")}:${process.env.PATH ?? ""}`;
-const env = { ...process.env, PATH: pathWithUv };
-
-const config = buildSafeDevConfig(projectRoot, {
-  ...env,
-  OH_CANVAS_SAFE_BACKEND_PORT: String(agentServerPort),
-  OH_CANVAS_SAFE_VSCODE_PORT: String(agentServerPort + 1),
-});
-
-for (const dir of [
-  config.stateDir,
-  config.conversationsPath,
-  config.workspacesPath,
-  config.bashEventsDir,
-  config.tmuxTmpDir,
-]) {
-  mkdirSync(dir, { recursive: true });
-}
-
-const backendUrl = `http://127.0.0.1:${agentServerPort}`;
-const children = [];
+const services = [];
 let shuttingDown = false;
 
-function shutdown(code = 0) {
+async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("[stack] shutting down...");
-  for (const child of children) signalProcessTree(child, "SIGTERM");
-  setTimeout(() => {
-    for (const child of children) signalProcessTree(child, "SIGKILL");
-    process.exit(code);
-  }, 3000);
+  await Promise.all(services.map((service) => service.stop()));
+  process.exit(code);
 }
 
-process.on("SIGINT", () => shutdown(0));
-process.on("SIGTERM", () => shutdown(0));
-
-function log(prefix, message) {
-  console.log(`[${prefix}] ${message}`);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => void shutdown(0));
 }
 
-function run(name, command, args, options = {}) {
-  const child = spawn(command, args, {
-    cwd: options.cwd ?? projectRoot,
-    env: { ...env, ...options.env },
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: process.platform !== "win32",
+function log(name, message) {
+  console.log(`[${name}] ${message}`);
+}
+
+/** Start a service and keep it running until the stack stops. */
+function run(name, launch, healthUrl, parseLogLine = () => null) {
+  log(name, `starting (${launch.source ?? launch.command})`);
+  const supervisor = superviseProcess({
+    start: () => {
+      const child = spawn(
+        resolveWindowsCommand(launch.command),
+        launch.args,
+        getProcessTreeSpawnOptions({
+          cwd: launch.cwd,
+          env: { ...process.env, ...launch.env },
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.on("data", (data) => {
+          for (const line of data.toString().split("\n")) {
+            const trimmed = line.trim();
+            if (trimmed) log(name, parseLogLine(trimmed)?.text ?? trimmed);
+          }
+        });
+      }
+      return child;
+    },
+    isHealthy: () => answers(healthUrl),
+    log: (message) => log(name, message),
   });
-  const pipe = (stream, tag) =>
-    stream.on("data", (data) => {
-      data
-        .toString()
-        .split("\n")
-        .filter((line) => line.trim())
-        .forEach((line) => log(name, `${tag}${line.trim()}`));
+  services.push(supervisor);
+}
+
+/** Wait as long as it takes. The supervisor keeps restarting a failed start. */
+async function waitUntilReady(name, url) {
+  const startedAt = Date.now();
+  let reportedMinutes = 0;
+  while (!shuttingDown && !(await answers(url, 5000))) {
+    const minutes = Math.floor((Date.now() - startedAt) / 60_000);
+    if (minutes > reportedMinutes) {
+      reportedMinutes = minutes;
+      log(name, `still not ready after ${minutes} min; see the log above`);
+    }
+    await new Promise((r) => {
+      setTimeout(r, 1000);
     });
-  pipe(child.stdout, "");
-  pipe(child.stderr, "");
-  child.on("error", (error) => log(name, `failed to start: ${error.message}`));
-  child.on("exit", (code) => {
-    if (!shuttingDown) {
-      log(name, `exited with code ${code}`);
-      shutdown(code === 0 ? 1 : (code ?? 1));
-    }
-  });
-  children.push(child);
-  return child;
-}
-
-async function waitFor(url, timeoutMs = 180_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return true;
-    } catch {
-      // keep trying
-    }
-    await new Promise((r) => setTimeout(r, 1000));
   }
-  return false;
+  if (!shuttingDown) log(name, "ready");
 }
 
 async function main() {
-  console.log("[stack] Agent Canvas preview stack");
-  log("agent-server", `starting on ${backendUrl} (state in ${config.stateDir})`);
+  console.log("[stack] Agent Canvas, unattended");
+  if (!existsSync(join(buildDir, "index.html"))) {
+    throw new Error("There is no build/index.html. Run `npm run build` first.");
+  }
 
-  const command = buildAgentServerCommand(env);
-  log("agent-server", `using ${command.source}`);
+  // uvx installs into ~/.local/bin, which a non-login shell may not have on PATH.
+  process.env.PATH = [
+    join(homedir(), ".local", "bin"),
+    process.env.PATH ?? "",
+  ].join(delimiter);
+  checkPrerequisites({ checkNpm: false, checkFrontendDependencies: false });
+
+  const config = await buildConfig({
+    port: Number.parseInt(argValue("port", process.env.PORT || "3000"), 10),
+    host: argValue("host", process.env.OH_BIND_HOST || "0.0.0.0"),
+    // Only the two backend services come from this config; the frontend is
+    // scripts/serve-static-preview.mjs below, which hands out the key.
+    backendOnly: true,
+    allowLanSessionKey: true,
+  });
+  config.mode = "agent-canvas";
+  // The editor route needs --vscode-base-path support in the preview server.
+  config.vscodeBasePath = undefined;
+  ensureDirectories(config);
+  config.automationKvSecret = resolveAutomationKvSecret(config);
+
+  const agentServerUrl = getAgentServerBaseUrl(config);
   run(
     "agent-server",
-    command.command,
-    [
-      ...command.args,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(agentServerPort),
-    ],
-    {
-      cwd: config.workspacesPath,
-      env: buildAgentServerEnv(config, { env }),
-    },
+    buildAgentServerLaunch(config),
+    `${agentServerUrl}/alive`,
+    parseAgentServerLogLine,
+  );
+  await waitUntilReady("agent-server", `${agentServerUrl}/server_info`);
+  if (shuttingDown) return;
+
+  // Agents read this secret to create automations.
+  await seedAutomationSecret(config);
+  run(
+    "automation",
+    buildAutomationLaunch(config),
+    `http://127.0.0.1:${config.autoBackendPort}/api/automation/health`,
   );
 
-  const ready = await waitFor(`${backendUrl}/server_info`);
-  if (!ready) {
-    log("agent-server", "did not become ready; see the log above");
-    shutdown(1);
-    return;
-  }
-  log("agent-server", "ready");
-
+  const previewUrl = `http://127.0.0.1:${config.ingressPort}/`;
   run(
     "preview",
-    process.execPath,
-    [
-      join(projectRoot, "scripts", "serve-static-preview.mjs"),
-      "--dir",
-      join(projectRoot, "build"),
-      "--port",
-      String(previewPort),
-      "--host",
-      "0.0.0.0",
-      "--session-api-key",
-      config.sessionApiKey,
-      ...["/api", "/sockets", "/server_info", "/alive", "/health", "/ready", "/openapi.json", "/docs"].flatMap(
-        (prefix) => ["--route", `${prefix}=${backendUrl}`],
-      ),
-    ],
-    { env: { SESSION_API_KEY: config.sessionApiKey } },
+    {
+      command: process.execPath,
+      args: [
+        join(projectRoot, "scripts", "serve-static-preview.mjs"),
+        "--dir",
+        buildDir,
+        "--port",
+        String(config.ingressPort),
+        "--host",
+        config.bindHost,
+        "--runtime-services-info",
+        JSON.stringify(buildAutomationRuntimeServicesInfo(config)),
+        ...buildRouteArgs(getLocalServiceRoutes(config)),
+      ],
+      cwd: projectRoot,
+      // Not an argument: every user of the machine can read arguments in `ps`.
+      env: { SESSION_API_KEY: config.sessionApiKey },
+    },
+    previewUrl,
   );
-  log("preview", `open http://localhost:${previewPort}/`);
+  await waitUntilReady("preview", previewUrl);
+  if (shuttingDown) return;
+  console.log(`[stack] open http://localhost:${config.ingressPort}/`);
+  if (!isLoopbackBind(config.bindHost)) {
+    console.log(
+      `[stack] WARNING: listening on ${config.bindHost}. Anyone who can open this port gets the API key and can run commands on this machine. Use --host 127.0.0.1 or put a sign-in in front of it.`,
+    );
+  }
 }
 
 main().catch((error) => {
   console.error(`[stack] failed: ${error.message}`);
-  shutdown(1);
+  void shutdown(1);
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   CheckCircle2,
@@ -13,6 +14,11 @@ import {
   Zap,
 } from "lucide-react";
 import { BrandMark } from "#/components/shared/brand/brand-mark";
+import SettingsService from "#/api/settings-service/settings-service.api";
+import {
+  LLM_PROFILES_QUERY_KEYS,
+  SETTINGS_QUERY_KEYS,
+} from "#/hooks/query/query-keys";
 import { BRAND } from "#/utils/brand";
 import {
   addProviderKey,
@@ -33,6 +39,7 @@ interface RouteAttempt {
 }
 
 export default function ProvidersPage() {
+  const queryClient = useQueryClient();
   const [state, setState] = useState<ControlPlaneState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -111,11 +118,21 @@ export default function ProvidersPage() {
     }
   };
 
+  // The app's model changed on the server, so chats must read it again.
+  const reloadAppModel = async () => {
+    SettingsService.invalidateCache();
+    await Promise.all(
+      [LLM_PROFILES_QUERY_KEYS.all, SETTINGS_QUERY_KEYS.all].map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey }),
+      ),
+    );
+  };
+
   const removeKey = async (id: string) => {
     setBusyId(id);
     try {
       await deleteProviderKey(id);
-      await refresh();
+      await Promise.all([refresh(), reloadAppModel()]);
     } finally {
       setBusyId(null);
     }
@@ -127,12 +144,16 @@ export default function ProvidersPage() {
     try {
       const result = await routeModels();
       setAttempts(result.attempts);
-      setRouteNote(
-        result.ok
-          ? `${result.provider?.label} is active · ${result.model}`
-          : (result.error ?? "No key answered."),
-      );
-      await refresh();
+      if (!result.ok) {
+        setRouteNote(result.error ?? "No key answered.");
+      } else if (result.applied) {
+        setRouteNote(`${result.provider?.label} is active · ${result.model}`);
+      } else {
+        setRouteNote(
+          `${result.provider?.label} answered, but chats still use the previous model: ${result.applyError}`,
+        );
+      }
+      await Promise.all([refresh(), reloadAppModel()]);
     } catch (cause) {
       setRouteNote(cause instanceof Error ? cause.message : "Routing failed.");
     } finally {
@@ -210,8 +231,10 @@ export default function ProvidersPage() {
             <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
               The key is checked against the provider before it is stored, then
               sealed with AES-256-GCM in your account&apos;s own vault. The
-              browser never gets it back, and no other account can read, use or
-              overwrite it. A localhost model server needs no real key.
+              browser never gets it back, and no other account can read or
+              overwrite it. &quot;Pick a working model&quot; makes a key the
+              model for every chat in this app, whoever sends it. A localhost
+              model server needs no real key.
             </p>
 
             <div className="mt-5 flex flex-col gap-3">

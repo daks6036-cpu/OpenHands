@@ -154,7 +154,7 @@ After=network.target
 [Service]
 Environment=LOCAL_BACKEND_API_KEY=<your-key>
 ExecStart=npx @openhands/agent-canvas --public
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]
@@ -178,6 +178,61 @@ The `--public` flag means anyone who opens the UI must enter the API key
 before they can use it. Without `--public`, the key is auto-injected into
 the frontend (convenient for local-only use, but unsafe for a
 publicly-reachable deployment).
+
+### Run this repository as an unattended 24/7 agent
+
+The commands above install the published `@openhands/agent-canvas` package. The
+Agents page with its 24/7 loops and swarms is part of this repository and runs
+only with `npm run serve:real`, so start it from a checkout:
+
+```bash
+npm ci
+npm run build
+npm run serve:real -- --host 127.0.0.1
+```
+
+Open `http://localhost:3000`, add a model key on the **Providers** page, press
+**Pick a working model**, then start a loop on the **Agents** page. Nothing asks
+for approval.
+
+`serve:real` restarts the agent server, the automation service or the web server
+when one exits or stops answering. Loops are saved, continue after a restart, and
+end only when you remove them. systemd covers a crash of `serve:real` itself and
+a reboot. Create `/etc/systemd/system/agent-canvas-24x7.service`:
+
+```ini
+[Unit]
+Description=Agent Canvas, unattended
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=<user>
+WorkingDirectory=/home/<user>/OpenHands
+# The folders that hold node and uvx.
+Environment=PATH=/home/<user>/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node scripts/serve-preview-stack.mjs --port 3000 --host 127.0.0.1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+These environment variables limit what the loops can spend:
+
+| Variable                            | Default       | Meaning                                   |
+| ----------------------------------- | ------------- | ----------------------------------------- |
+| `EVERCODE_LOOP_RUNS_PER_DAY`        | `200`         | Runs per loop and UTC day                 |
+| `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the loop goes on |
+| `EVERCODE_STATE_DIR`                | `~/.evercode` | Accounts, encrypted keys and saved loops  |
+
+> [!WARNING]
+> `serve:real` gives its API key to every visitor, and the agent runs commands
+> without asking. Anyone who can open the port can run commands on the machine.
+> Keep `--host 127.0.0.1` and use an SSH tunnel, or put a sign-in in front of it.
+> The nginx setup in step 4 does not add one.
 
 ## 4. (Optional) Get a domain and put nginx + Let's Encrypt in front
 

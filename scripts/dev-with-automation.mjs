@@ -162,7 +162,7 @@ function logError(message) {
  * @param {string} rawLine
  * @returns {{ text: string; color: string } | null}
  */
-function parseAgentServerLogLine(rawLine) {
+export function parseAgentServerLogLine(rawLine) {
   try {
     const obj = JSON.parse(rawLine);
     if (!obj.levelname || obj.message === undefined) return null;
@@ -626,7 +626,7 @@ function commandExists(cmd) {
   return result.status === 0;
 }
 
-function checkPrerequisites({
+export function checkPrerequisites({
   checkUvx = true,
   checkNpm = true,
   checkFrontendDependencies = true,
@@ -662,7 +662,7 @@ function checkPrerequisites({
   }
 }
 
-function ensureDirectories(config) {
+export function ensureDirectories(config) {
   const dirs = [
     config.stateDir,
     // Both agent-server and automation use storage; create it unconditionally
@@ -729,6 +729,7 @@ function registerShutdownHook(hook) {
 }
 
 function spawnService(name, command, args, options = {}) {
+  installSignalHandlers();
   const proc = spawn(
     resolveWindowsCommand(command),
     args,
@@ -1156,15 +1157,13 @@ function resolveAutomationKvSecret(config, env = process.env) {
   );
 }
 
-function startAgentServer(config) {
-  logService(
-    "agent-server",
-    `Starting on port ${config.agentServerPort}...`,
-    c.blue,
-  );
-
+/**
+ * Command, arguments, folder and environment that start the agent server.
+ *
+ * @param {object} config - Launcher config; see buildConfig.
+ */
+export function buildAgentServerLaunch(config) {
   const agentServerCmd = buildAgentServerCommand(process.env);
-  logService("agent-server", `Using ${agentServerCmd.source}`, c.dim);
 
   // Build safe config for agent-server env vars
   const safeConfig = buildSafeDevConfig(config.canvasPath, {
@@ -1175,44 +1174,56 @@ function startAgentServer(config) {
     TMUX_TMPDIR: config.tmuxTmpDir,
   });
 
-  const agentServerEnv = {
-    // Opt into prefix-mode: `getLocalServiceRoutes` registers the matching
-    // route on both the static server and the ingress, so the prefix this
-    // advertises resolves to the editor port on the canvas origin.
-    ...buildAgentServerEnv(safeConfig, {
-      vscodeBasePath: config.vscodeBasePath,
-      verbose: config.verbose,
-    }),
-    ...buildAgentServerAutomationEnv(config),
-    OPENHANDS_REMOTE_WS_READY_REQUIRED:
-      process.env.OPENHANDS_REMOTE_WS_READY_REQUIRED || "false",
-    // Ensure the agent-server uses the resolved key from config. This is
-    // LOCAL_BACKEND_API_KEY when set, or the auto-generated persisted key.
-    OH_SESSION_API_KEYS_0: config.sessionApiKey,
-    // Emit structured JSON log lines instead of Rich-formatted output.
-    // Rich wraps long messages across multiple lines and prepends its own
-    // timestamp; LOG_JSON=true produces one JSON object per record which
-    // parseAgentServerLogLine re-formats into a clean single-line entry.
-    LOG_JSON: "true",
-  };
-
-  spawnService(
-    "agent-server",
-    agentServerCmd.command,
-    [
+  return {
+    source: agentServerCmd.source,
+    command: agentServerCmd.command,
+    args: [
       ...agentServerCmd.args,
       "--host",
       "127.0.0.1",
       "--port",
       String(config.agentServerPort),
     ],
-    {
-      cwd: safeConfig.workspacesPath,
-      env: agentServerEnv,
-      color: c.blue,
-      parseLogLine: parseAgentServerLogLine,
+    cwd: safeConfig.workspacesPath,
+    env: {
+      // Opt into prefix-mode: `getLocalServiceRoutes` registers the matching
+      // route on both the static server and the ingress, so the prefix this
+      // advertises resolves to the editor port on the canvas origin.
+      ...buildAgentServerEnv(safeConfig, {
+        vscodeBasePath: config.vscodeBasePath,
+        verbose: config.verbose,
+      }),
+      ...buildAgentServerAutomationEnv(config),
+      OPENHANDS_REMOTE_WS_READY_REQUIRED:
+        process.env.OPENHANDS_REMOTE_WS_READY_REQUIRED || "false",
+      // Ensure the agent-server uses the resolved key from config. This is
+      // LOCAL_BACKEND_API_KEY when set, or the auto-generated persisted key.
+      OH_SESSION_API_KEYS_0: config.sessionApiKey,
+      // Emit structured JSON log lines instead of Rich-formatted output.
+      // Rich wraps long messages across multiple lines and prepends its own
+      // timestamp; LOG_JSON=true produces one JSON object per record which
+      // parseAgentServerLogLine re-formats into a clean single-line entry.
+      LOG_JSON: "true",
     },
+  };
+}
+
+function startAgentServer(config) {
+  logService(
+    "agent-server",
+    `Starting on port ${config.agentServerPort}...`,
+    c.blue,
   );
+
+  const launch = buildAgentServerLaunch(config);
+  logService("agent-server", `Using ${launch.source}`, c.dim);
+
+  spawnService("agent-server", launch.command, launch.args, {
+    cwd: launch.cwd,
+    env: launch.env,
+    color: c.blue,
+    parseLogLine: parseAgentServerLogLine,
+  });
 }
 
 /**
@@ -1254,6 +1265,101 @@ export function buildAutomationCorsOrigins(config) {
     .join(",");
 }
 
+function buildAutomationServiceEnv(config) {
+  // Quiet the automation service by default; see buildBackendLogEnv.
+  const logEnv = buildBackendLogEnv({
+    verbose: config.verbose,
+    automation: true,
+  });
+
+  return {
+    // Force UTF-8 for all Python file I/O (same reason as agent-server;
+    // see buildAgentServerEnv in dev-safe.mjs).
+    PYTHONUTF8: "1",
+    ...logEnv,
+    OPENHANDS_REMOTE_WS_READY_REQUIRED:
+      process.env.OPENHANDS_REMOTE_WS_READY_REQUIRED || "false",
+    // The URL the automation backend itself uses to call the
+    // agent-server's REST API (tarball upload + bash dispatch).
+    //
+    // Priority:
+    //   1. AUTOMATION_AGENT_SERVER_URL explicitly set in the user's env
+    //   2. `127.0.0.1:<agentServerPort>`
+    AUTOMATION_AGENT_SERVER_URL:
+      process.env.AUTOMATION_AGENT_SERVER_URL || getAgentServerBaseUrl(config),
+    // The URL exported into the in-sandbox bash chain as
+    // `AGENT_SERVER_URL` (read by main.py / setup.sh to call back into
+    // the agent-server).
+    //
+    // Priority:
+    //   1. AUTOMATION_SANDBOX_AGENT_SERVER_URL explicitly set in env
+    //   2. launcher-provided value
+    //   3. unset — backend falls back to AUTOMATION_AGENT_SERVER_URL
+    ...(process.env.AUTOMATION_SANDBOX_AGENT_SERVER_URL ||
+    config.sandboxAgentServerUrl
+      ? {
+          AUTOMATION_SANDBOX_AGENT_SERVER_URL:
+            process.env.AUTOMATION_SANDBOX_AGENT_SERVER_URL ||
+            config.sandboxAgentServerUrl,
+        }
+      : {}),
+    AUTOMATION_AGENT_SERVER_API_KEY: config.sessionApiKey,
+    // ~/.openhands/automation/automations.db — matches docker/entrypoint.sh.
+    AUTOMATION_DB_URL: `sqlite+aiosqlite:///${join(dirname(config.stateDir), SHARED_DEFAULTS.paths.automationDb)}`,
+    // The automation backend uses this as its publicly-reachable base
+    // URL: it's appended to callback URLs and injected into each
+    // sandbox as `AUTOMATION_API_URL` (consumed by setup.sh for
+    // /sdk-version and by the SDK for run completion).
+    // Priority:
+    //   1. AUTOMATION_BASE_URL explicitly set in the user's env
+    //   2. launcher-provided host
+    //   3. `localhost`
+    AUTOMATION_BASE_URL:
+      process.env.AUTOMATION_BASE_URL ||
+      `http://${config.automationApiHost ?? "localhost"}:${config.ingressPort}`,
+    // The dispatcher resolves this path and embeds it into a
+    // `mkdir -p ...` shell command executed by the agent-server.
+    // Priority:
+    //   1. AUTOMATION_WORKSPACE_BASE explicitly set in the user's env
+    //   2. `automationWorkspaceBase` option passed by the launcher
+    //   3. host-side default under config.stateDir
+    AUTOMATION_WORKSPACE_BASE:
+      process.env.AUTOMATION_WORKSPACE_BASE ||
+      config.automationWorkspaceBase ||
+      join(config.stateDir, "workspaces"),
+    // Session API key for self-hosted auth — shared with agent-server via X-Session-API-Key header
+    AUTOMATION_LOCAL_API_KEY: config.sessionApiKey,
+    ...buildAutomationTelemetryEnv(),
+    // KV store secret — required for automations to use the built-in
+    // key-value store for state persistence between runs. Used for JWT
+    // signing and value encryption. Resolved in main() before any service
+    // starts; see resolveAutomationKvSecret.
+    AUTOMATION_KV_SECRET: config.automationKvSecret,
+    // CORS: allow localhost origins for dev, unless explicitly overridden.
+    AUTOMATION_CORS_ORIGINS:
+      process.env.AUTOMATION_CORS_ORIGINS || buildAutomationCorsOrigins(config),
+    FILE_STORE: "local",
+    LOCAL_STORAGE_PATH: join(config.stateDir, "storage"),
+    OPENHANDS_SUPPRESS_BANNER: "1",
+  };
+}
+
+/**
+ * Command, arguments, folder and environment that start the automation service.
+ *
+ * @param {object} config - Launcher config; see buildConfig.
+ */
+export function buildAutomationLaunch(config) {
+  const automationCmd = buildAutomationCommand(process.env);
+  return {
+    source: automationCmd.source,
+    command: automationCmd.command,
+    args: [...automationCmd.args, ...buildAutomationLogArgs(config)],
+    cwd: config.stateDir,
+    env: buildAutomationServiceEnv(config),
+  };
+}
+
 function startAutomationBackend(config) {
   logService(
     "automation",
@@ -1261,96 +1367,14 @@ function startAutomationBackend(config) {
     c.green,
   );
 
-  const automationCmd = buildAutomationCommand(process.env);
-  logService("automation", `Using ${automationCmd.source}`, c.dim);
+  const launch = buildAutomationLaunch(config);
+  logService("automation", `Using ${launch.source}`, c.dim);
 
-  // Quiet the automation service by default; see buildBackendLogEnv.
-  const logEnv = buildBackendLogEnv({
-    verbose: config.verbose,
-    automation: true,
+  return spawnService("automation", launch.command, launch.args, {
+    cwd: launch.cwd,
+    env: launch.env,
+    color: c.green,
   });
-
-  return spawnService(
-    "automation",
-    automationCmd.command,
-    [...automationCmd.args, ...buildAutomationLogArgs(config)],
-    {
-      cwd: config.stateDir,
-      env: {
-        // Force UTF-8 for all Python file I/O (same reason as agent-server;
-        // see buildAgentServerEnv in dev-safe.mjs).
-        PYTHONUTF8: "1",
-        ...logEnv,
-        OPENHANDS_REMOTE_WS_READY_REQUIRED:
-          process.env.OPENHANDS_REMOTE_WS_READY_REQUIRED || "false",
-        // The URL the automation backend itself uses to call the
-        // agent-server's REST API (tarball upload + bash dispatch).
-        //
-        // Priority:
-        //   1. AUTOMATION_AGENT_SERVER_URL explicitly set in the user's env
-        //   2. `127.0.0.1:<agentServerPort>`
-        AUTOMATION_AGENT_SERVER_URL:
-          process.env.AUTOMATION_AGENT_SERVER_URL ||
-          getAgentServerBaseUrl(config),
-        // The URL exported into the in-sandbox bash chain as
-        // `AGENT_SERVER_URL` (read by main.py / setup.sh to call back into
-        // the agent-server).
-        //
-        // Priority:
-        //   1. AUTOMATION_SANDBOX_AGENT_SERVER_URL explicitly set in env
-        //   2. launcher-provided value
-        //   3. unset — backend falls back to AUTOMATION_AGENT_SERVER_URL
-        ...(process.env.AUTOMATION_SANDBOX_AGENT_SERVER_URL ||
-        config.sandboxAgentServerUrl
-          ? {
-              AUTOMATION_SANDBOX_AGENT_SERVER_URL:
-                process.env.AUTOMATION_SANDBOX_AGENT_SERVER_URL ||
-                config.sandboxAgentServerUrl,
-            }
-          : {}),
-        AUTOMATION_AGENT_SERVER_API_KEY: config.sessionApiKey,
-        // ~/.openhands/automation/automations.db — matches docker/entrypoint.sh.
-        AUTOMATION_DB_URL: `sqlite+aiosqlite:///${join(dirname(config.stateDir), SHARED_DEFAULTS.paths.automationDb)}`,
-        // The automation backend uses this as its publicly-reachable base
-        // URL: it's appended to callback URLs and injected into each
-        // sandbox as `AUTOMATION_API_URL` (consumed by setup.sh for
-        // /sdk-version and by the SDK for run completion).
-        // Priority:
-        //   1. AUTOMATION_BASE_URL explicitly set in the user's env
-        //   2. launcher-provided host
-        //   3. `localhost`
-        AUTOMATION_BASE_URL:
-          process.env.AUTOMATION_BASE_URL ||
-          `http://${config.automationApiHost ?? "localhost"}:${config.ingressPort}`,
-        // The dispatcher resolves this path and embeds it into a
-        // `mkdir -p ...` shell command executed by the agent-server.
-        // Priority:
-        //   1. AUTOMATION_WORKSPACE_BASE explicitly set in the user's env
-        //   2. `automationWorkspaceBase` option passed by the launcher
-        //   3. host-side default under config.stateDir
-        AUTOMATION_WORKSPACE_BASE:
-          process.env.AUTOMATION_WORKSPACE_BASE ||
-          config.automationWorkspaceBase ||
-          join(config.stateDir, "workspaces"),
-        // Session API key for self-hosted auth — shared with agent-server via X-Session-API-Key header
-        AUTOMATION_LOCAL_API_KEY: config.sessionApiKey,
-        ...buildAutomationTelemetryEnv(),
-        // KV store secret — required for automations to use the built-in
-        // key-value store for state persistence between runs. Used for JWT
-        // signing and value encryption. Resolved in main() before any service
-        // starts; see resolveAutomationKvSecret.
-        AUTOMATION_KV_SECRET: config.automationKvSecret,
-        // CORS: allow localhost origins for dev, unless explicitly overridden.
-        AUTOMATION_CORS_ORIGINS:
-          process.env.AUTOMATION_CORS_ORIGINS ||
-          buildAutomationCorsOrigins(config),
-        FILE_STORE: "local",
-        LOCAL_STORAGE_PATH: join(config.stateDir, "storage"),
-        OPENHANDS_SUPPRESS_BANNER: "1",
-      },
-      color: c.green,
-    },
-  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1466,9 +1490,17 @@ export function superviseService(
   launch();
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-process.on("SIGHUP", shutdown);
+// Installed by main() and by the first spawned service, not on import:
+// scripts/serve-preview-stack.mjs reuses the service builders in this module and
+// runs its own shutdown.
+let signalHandlersInstalled = false;
+function installSignalHandlers() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  process.on("SIGHUP", shutdown);
+}
 
 /**
  * One MARS web bridge per stack, on the server the browser reaches: the
@@ -1868,6 +1900,8 @@ async function main(options = {}) {
     onStackFailure = () => process.exit(1),
   } = options;
 
+  installSignalHandlers();
+
   // Install the listener early so log lines emitted before the first
   // `spawnService` call (e.g. by future setup steps) are also captured.
   setServiceLogListener(onServiceLog);
@@ -2150,6 +2184,7 @@ export {
   buildConfig,
   buildRouteArgs,
   resolveAutomationKvSecret,
+  seedAutomationSecret,
   buildViteBackendEnv,
   buildViteFrontendEnv,
   getAgentServerBaseUrl,

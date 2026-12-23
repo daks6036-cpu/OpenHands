@@ -48,6 +48,8 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inflateRawSync } from "node:zlib";
 
+import { createLoopEngine, loopGoalWithHistory } from "./evercode-loops.mjs";
+
 const STATE_VERSION = 1;
 /** Hard cap on real agent runs in one swarm. Each worker is a full run. */
 const MAX_SWARM_WORKERS = 500;
@@ -88,8 +90,12 @@ const MAX_ZIP_ENTRIES = 8000;
 const MAX_ZIP_RATIO = 200;
 const MAX_ACTIVE_SWARMS = 2;
 const MAX_ACTIVE_LOOPS = 3;
-const MAX_LOOP_RUNS_PER_DAY = 200;
+const MAX_LOOP_RUNS_PER_DAY = envInt("EVERCODE_LOOP_RUNS_PER_DAY", 200);
 const MAX_LOOP_FAILURES = 5;
+/** A run without a result after this long is stopped, so its loop can go on. */
+const LOOP_RUN_TIMEOUT_MS =
+  envInt("EVERCODE_LOOP_RUN_TIMEOUT_MINUTES", 120) * 60_000;
+const LOOP_POLL_MS = envInt("EVERCODE_LOOP_POLL_MS", 10_000);
 const MAX_SKILL_BYTES = 512 * 1024;
 const MIN_AGE_YEARS = 13;
 const SECURITY_HEADERS = {
@@ -372,7 +378,6 @@ const accountStore = new AsyncLocalStorage();
 const probeCache = new Map();
 /** Short response cache for the public ratings read, cleared on every write. */
 let ratingsCache = null;
-const loops = new Map();
 const swarmRuns = new Map();
 
 function currentAccount() {
@@ -1147,19 +1152,71 @@ function agentModel(provider) {
   return model;
 }
 
+async function providerLlm(provider) {
+  return {
+    model: agentModel(provider),
+    api_key: await open(provider.sealedKey),
+    ...(provider.baseUrl ? { base_url: provider.baseUrl } : {}),
+  };
+}
+
+/** Name of the Agent Server model profile that holds a stored key. */
+const providerProfileName = (provider) =>
+  `${provider.provider}-${provider.id.slice(0, 8)}`;
+
+/**
+ * Make a stored key the model of the whole app, for chats too. A model profile
+ * is where the app itself keeps its models: the Agent Server encrypts the key
+ * and masks it in every reply.
+ */
 async function applyProvider(backendUrl, sessionKey, provider) {
-  const apiKey = await open(provider.sealedKey);
+  const profile = `/api/profiles/${providerProfileName(provider)}`;
+  await agent(backendUrl, sessionKey, profile, {
+    method: "POST",
+    body: { llm: await providerLlm(provider) },
+  });
+  await agent(backendUrl, sessionKey, `${profile}/activate`, {
+    method: "POST",
+  });
+}
+
+/** Take a deleted key out of the app: its profile, and the settings copy. */
+async function forgetProvider(backendUrl, sessionKey, provider) {
+  const name = providerProfileName(provider);
+  const saved = await agent(backendUrl, sessionKey, "/api/profiles");
+  if (!saved?.profiles?.some((profile) => profile.name === name)) return;
+  // Activating a profile copies its key into the settings, and deleting the
+  // profile leaves that copy in place.
+  if (saved.active_profile === name) {
+    await agent(backendUrl, sessionKey, "/api/settings", {
+      method: "PATCH",
+      body: { agent_settings_diff: { llm: { api_key: null } } },
+    });
+  }
+  await agent(backendUrl, sessionKey, `/api/profiles/${name}`, {
+    method: "DELETE",
+  });
+}
+
+/**
+ * Earlier versions wrote the model and its key into `misc_settings`. The Agent
+ * Server never read them there, and it returned the key unmasked.
+ */
+async function clearExposedKey(backendUrl, sessionKey) {
+  const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(
+    () => null,
+  );
+  if (!settings?.misc_settings?.llm_api_key) return;
   await agent(backendUrl, sessionKey, "/api/settings", {
     method: "PATCH",
     body: {
       misc_settings_diff: {
-        llm_model: agentModel(provider),
-        llm_api_key: apiKey,
-        ...(provider.baseUrl ? { llm_base_url: provider.baseUrl } : {}),
+        llm_model: null,
+        llm_api_key: null,
+        llm_base_url: null,
       },
     },
   });
-  return agentModel(provider);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1542,28 +1599,46 @@ function workerPrompt({ goal, index, total, role, repo }) {
 }
 
 /**
- * Build the direct agent config for a server-side run. The provider key is
- * used for this conversation only; it is never written to a prompt or log.
+ * The Agent Server's own settings with real secret values. Without the header
+ * the server masks them, and a masked connector token cannot sign in.
  */
-async function buildAgentConfig(provider, backendUrl, sessionKey) {
-  const apiKey = await open(provider.sealedKey);
-  const settings = await agent(backendUrl, sessionKey, "/api/settings").catch(
-    () => null,
-  );
+async function serverSettings(backendUrl, sessionKey) {
+  return agent(backendUrl, sessionKey, "/api/settings", {
+    headers: { "x-expose-secrets": "plaintext" },
+  }).catch(() => null);
+}
+
+/**
+ * Agent settings for a server-side run on a stored key. The Agent Server adds
+ * its standard tools (terminal, file editor, task tracker) to `agent_settings`;
+ * the same fields sent as `agent` would start an agent with no tools at all.
+ * The key is used for this conversation only and never enters a prompt or log.
+ */
+async function buildAgentSettings(provider, settings) {
   const mcpConfig = settings?.agent_settings?.mcp_config;
   return {
-    llm: {
-      model: agentModel(provider),
-      api_key: apiKey,
-      ...(provider.baseUrl ? { base_url: provider.baseUrl } : {}),
-    },
+    agent_kind: "openhands",
+    llm: await providerLlm(provider),
     ...(mcpConfig && typeof mcpConfig === "object"
       ? { mcp_config: mcpConfig }
       : {}),
   };
 }
 
-async function resolveWorkspace(repo, branch) {
+/** Can the Agent Server's own settings start a run as they are? */
+function canRunOnServerSettings(settings) {
+  const agentSettings = settings?.agent_settings;
+  if (!agentSettings) return false;
+  if (agentSettings.agent_kind === "acp") return true;
+  return Boolean(
+    settings.llm_api_key_is_set ||
+    agentSettings.llm?.base_url ||
+    agentSettings.llm?.auth_type === "subscription",
+  );
+}
+
+/** `folder` separates work that has no project, inside the account's own files. */
+async function resolveWorkspace(repo, branch, folder = "") {
   if (repo) {
     // An imported project can be named by its folder (owner__repo) or by
     // owner/repo. Both point at the same clone under REPO_DIR.
@@ -1585,7 +1660,7 @@ async function resolveWorkspace(repo, branch) {
       return target;
     }
   }
-  const fallback = join(STATE_DIR, "workspace");
+  const fallback = join(dirname(repoRoot()), "workspace", folder);
   ensureDir(fallback);
   return fallback;
 }
@@ -1596,20 +1671,27 @@ async function resolveWorkspace(repo, branch) {
  */
 async function resolveRunner(backendUrl, sessionKey) {
   const chosen = await pickHealthyProvider();
+  const settings = await serverSettings(backendUrl, sessionKey);
   if (chosen.provider) {
     return {
       model: agentModel(chosen.provider),
       label: chosen.provider.label,
-      agentConfig: await buildAgentConfig(
-        chosen.provider,
-        backendUrl,
-        sessionKey,
-      ),
-      attempts: chosen.attempts,
+      agentSettings: await buildAgentSettings(chosen.provider, settings),
     };
   }
 
-  // No working key in the vault. Do not start runs on a model without a key:
+  // Free-only mode promises that no paid model runs, and the price of the
+  // server's own model is unknown here.
+  if (!FREE_ONLY && canRunOnServerSettings(settings)) {
+    const agentSettings = settings.agent_settings;
+    return {
+      model: agentSettings.llm?.model ?? agentSettings.agent_kind,
+      label: "App settings",
+      agentSettings,
+    };
+  }
+
+  // No working key anywhere. Do not start runs on a model without a key:
   // they would fail later and hide the real cause. Say it now.
   throw new Error(
     `No model is available. Add a provider key on the Providers page, or set a model in the app settings. Tried: ${
@@ -1629,6 +1711,7 @@ async function startSwarm({
   branch,
   preset,
   workingDir: fixedDir = null,
+  history = null,
 }) {
   const count = Math.max(1, Math.min(MAX_SWARM_WORKERS, Number(workers) || 4));
   const planPreset =
@@ -1637,7 +1720,7 @@ async function startSwarm({
   const runner = await resolveRunner(backendUrl, sessionKey);
   const model = runner.model;
   const providerLabel = runner.label;
-  const agentConfig = runner.agentConfig;
+  const agentSettings = runner.agentSettings;
 
   const id = randomUUID();
   const run = {
@@ -1677,14 +1760,14 @@ async function startSwarm({
       cursor += 1;
       const body = {
         workspace: { kind: "LocalWorkspace", working_dir: workingDir },
-        agent: agentConfig,
+        agent_settings: agentSettings,
         initial_message: {
           role: "user",
           content: [
             {
               type: "text",
               text: workerPrompt({
-                goal,
+                goal: history ?? goal,
                 index: entry.index,
                 total: count,
                 role: entry.role,
@@ -1752,6 +1835,7 @@ async function startSwarm({
 async function persistSwarms() {
   const state = await loadState();
   state.swarms = [...swarmRuns.values()]
+    .filter((run) => (run.accountId ?? ROOT_ACCOUNT) === currentAccount())
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, 10)
     .map((run) => ({
@@ -1801,6 +1885,82 @@ async function finalAnswerText(backendUrl, sessionKey, conversationId) {
   return "";
 }
 
+/**
+ * Where one conversation stands. Throws when the Agent Server does not answer,
+ * which says nothing about the run: callers ask again later.
+ */
+async function conversationOutcome(backendUrl, sessionKey, conversationId) {
+  let info;
+  try {
+    info = await agent(
+      backendUrl,
+      sessionKey,
+      `/api/conversations/${conversationId}`,
+    );
+  } catch (cause) {
+    if (cause.status !== 404) throw cause;
+    return { state: "stopped", report: "The conversation was deleted." };
+  }
+  const status = String(
+    info?.execution_status ?? info?.status ?? "",
+  ).toLowerCase();
+
+  if (status === "error" || status === "stuck") {
+    const events = await recentEvents(backendUrl, sessionKey, conversationId);
+    const failure = events.findLast(
+      (event) => event?.kind === "ConversationErrorEvent",
+    );
+    return {
+      state: "failed",
+      report: failure
+        ? `${failure.code ?? status}: ${String(failure.detail ?? "").slice(0, 200)}`
+        : status === "stuck"
+          ? "The agent was repeating itself and was stopped."
+          : "The run ended early, for example because the agent server restarted.",
+    };
+  }
+  if (status === "paused") {
+    return {
+      state: "stopped",
+      report: "The run was stopped before it finished.",
+    };
+  }
+  if (status === "finished" || status === "idle") {
+    const answer = await finalAnswerText(
+      backendUrl,
+      sessionKey,
+      conversationId,
+    );
+    if (answer) return { state: "done", report: answer };
+    // A new conversation is idle until its first step starts.
+    if (status === "idle") return { state: "running" };
+    return { state: "failed", report: "The run ended with no answer text." };
+  }
+  return { state: "running" };
+}
+
+/** Stop a conversation at once, also in the middle of a model call. */
+async function interruptConversation(backendUrl, sessionKey, conversationId) {
+  await agent(
+    backendUrl,
+    sessionKey,
+    `/api/conversations/${conversationId}/interrupt`,
+    { method: "POST" },
+  );
+}
+
+/** Interrupt every worker that is still going. `finishSwarm` then closes the run. */
+async function stopSwarm(backendUrl, sessionKey, id) {
+  const workers = swarmRuns.get(id)?.workers ?? [];
+  await Promise.allSettled(
+    workers
+      .filter((worker) => worker.status === "running")
+      .map((worker) =>
+        interruptConversation(backendUrl, sessionKey, worker.conversationId),
+      ),
+  );
+}
+
 async function finishSwarm({ backendUrl, sessionKey, id }) {
   const run = swarmRuns.get(id);
   if (!run) return;
@@ -1816,44 +1976,19 @@ async function finishSwarm({ backendUrl, sessionKey, id }) {
       ) {
         continue;
       }
-      try {
-        const info = await agent(
-          backendUrl,
-          sessionKey,
-          `/api/conversations/${worker.conversationId}`,
-        );
-        const status = String(
-          info?.execution_status ?? info?.status ?? "",
-        ).toLowerCase();
-        if (/error|stuck/.test(status)) {
-          const events = await recentEvents(
-            backendUrl,
-            sessionKey,
-            worker.conversationId,
-          );
-          const failure = [...events]
-            .reverse()
-            .find((event) => event?.kind === "ConversationErrorEvent");
-          worker.status = "error";
-          worker.error = failure
-            ? `${failure.code ?? status}: ${String(failure.detail ?? "").slice(0, 200)}`
-            : status;
-          continue;
-        }
-        if (/finished|completed|done|idle/.test(status)) {
-          const answer = await finalAnswerText(
-            backendUrl,
-            sessionKey,
-            worker.conversationId,
-          );
-          worker.answer = answer || null;
-          worker.status = answer ? "done" : "error";
-          if (!answer) worker.error = "The run ended with no answer text.";
-          continue;
-        }
-      } catch (cause) {
+      const outcome = await conversationOutcome(
+        backendUrl,
+        sessionKey,
+        worker.conversationId,
+      ).catch(() => ({ state: "running" }));
+      if (outcome.state === "done") {
+        worker.answer = outcome.report;
+        worker.status = "done";
+        continue;
+      }
+      if (outcome.state !== "running") {
         worker.status = "error";
-        worker.error = cause.message;
+        worker.error = outcome.report;
         continue;
       }
       pending += 1;
@@ -1863,6 +1998,7 @@ async function finishSwarm({ backendUrl, sessionKey, id }) {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 8000));
   }
 
+  await stopSwarm(backendUrl, sessionKey, id);
   for (const worker of run.workers) {
     if (worker.status !== "done" && worker.status !== "error") {
       worker.status = "timeout";
@@ -1905,10 +2041,13 @@ function publicLoop(loop) {
     branch: loop.branch,
     intervalMinutes: loop.intervalMinutes,
     status: loop.status,
+    /** True while a run is in progress; the next one waits for it. */
+    running: Boolean(loop.current),
     runs: loop.runs,
     lastRunAt: loop.lastRunAt,
     lastConversationId: loop.lastConversationId,
     lastError: loop.lastError,
+    lastReport: loop.lastReport,
     nextRunAt: loop.nextRunAt,
     startedAt: loop.startedAt,
     workers: loop.workers ?? 1,
@@ -1916,220 +2055,99 @@ function publicLoop(loop) {
   };
 }
 
-async function runLoopOnce(loop, ctx) {
-  if (loop.busy) return;
-  // Cost guard: a loop cannot run forever without a pause.
-  const today = new Date().toISOString().slice(0, 10);
-  if (loop.day !== today) {
-    loop.day = today;
-    loop.dailyRuns = 0;
-  }
-  if ((loop.dailyRuns ?? 0) >= MAX_LOOP_RUNS_PER_DAY) {
-    loop.status = "paused";
-    loop.lastError = `Paused after ${MAX_LOOP_RUNS_PER_DAY} runs in one day.`;
-    if (loop.timer) clearInterval(loop.timer);
-    await appendActivity({
-      kind: "alert",
-      alertKind: "loopLimit",
-      title: "Loop paused: daily run limit reached",
-      detail: `${loop.goal.slice(0, 140)} — ${MAX_LOOP_RUNS_PER_DAY} runs in one day. Start it again when you are ready.`,
-      ref: loop.id,
-      status: "warning",
+/** Start one run of a loop: a single conversation, or a swarm of agents. */
+async function startLoopRun(loop, { backendUrl, sessionKey }) {
+  const goal = loopGoalWithHistory(loop);
+  // Loops without a project get a folder each, so they never mix their files.
+  const workingDir = await resolveWorkspace(
+    loop.repo,
+    loop.branch,
+    `loop-${loop.id}`,
+  );
+
+  if (loop.workers > 1) {
+    const run = await startSwarm({
+      backendUrl,
+      sessionKey,
+      goal: loop.goal,
+      history: goal,
+      workers: loop.workers,
+      preset: loop.preset,
+      repo: loop.repo,
+      branch: loop.branch,
+      workingDir,
     });
-    return;
-  }
-  loop.busy = true;
-  loop.dailyRuns = (loop.dailyRuns ?? 0) + 1;
-  try {
-    // A loop with more than one agent deploys a full swarm on every tick.
-    if ((loop.workers ?? 1) > 1) {
-      const run = await startSwarm({
-        backendUrl: ctx.backendUrl,
-        sessionKey: ctx.sessionKey,
-        goal: loop.goal,
-        workers: loop.workers,
-        preset: loop.preset,
-        repo: loop.repo,
-        branch: loop.branch,
-      });
-      loop.runs += 1;
-      loop.lastRunAt = new Date().toISOString();
-      loop.lastConversationId =
+    if (run.status === "failed") {
+      throw new Error(
+        `The swarm could not start its agents: ${run.workers[0]?.error ?? "no reason given"}`,
+      );
+    }
+    return {
+      kind: "swarm",
+      id: run.id,
+      conversationId:
         run.workers.find((worker) => worker.conversationId)?.conversationId ??
-        null;
-      loop.lastError =
-        run.status === "failed"
-          ? "The swarm could not start its agents."
-          : null;
-      if (run.status === "failed") loop.failures = (loop.failures ?? 0) + 1;
-      else loop.failures = 0;
-      await appendActivity({
-        kind: "loop",
-        title: `Loop run ${loop.runs} deployed ${run.workers.length} agent(s)`,
-        detail: `${loop.goal.slice(0, 140)} · swarm ${run.id}`,
-        ref: loop.id,
-        status: run.status,
-      });
-      return;
-    }
+        null,
+      detail: `${run.workersStarted} agents · swarm ${run.id}`,
+    };
+  }
 
-    const runner = await resolveRunner(ctx.backendUrl, ctx.sessionKey);
-    const model = runner.model;
-    const providerLabel = runner.label;
-    const agentConfig = runner.agentConfig;
-
-    const prompt = [
-      loop.repo
-        ? `Repository: ${loop.repo}${loop.branch ? ` (branch ${loop.branch})` : ""}.`
-        : "",
-      `Standing goal: ${loop.goal}`,
-      "",
-      "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
-      "Report what changed, what you checked, and what is still open.",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const workingDir = await resolveWorkspace(loop.repo, loop.branch);
-    const created = await agent(
-      ctx.backendUrl,
-      ctx.sessionKey,
-      "/api/conversations",
-      {
-        method: "POST",
-        body: {
-          workspace: { kind: "LocalWorkspace", working_dir: workingDir },
-          agent: agentConfig,
-          initial_message: {
-            role: "user",
-            content: [{ type: "text", text: prompt }],
-            run: true,
-          },
-          confirmation_policy: { kind: "NeverConfirm" },
-        },
-        timeoutMs: 60_000,
+  const runner = await resolveRunner(backendUrl, sessionKey);
+  const prompt = [
+    loop.repo
+      ? `Repository: ${loop.repo}${loop.branch ? ` (branch ${loop.branch})` : ""}.`
+      : "",
+    `Standing goal: ${goal}`,
+    "",
+    "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
+    "Report what changed, what you checked, and what is still open.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const created = await agent(backendUrl, sessionKey, "/api/conversations", {
+    method: "POST",
+    body: {
+      workspace: { kind: "LocalWorkspace", working_dir: workingDir },
+      agent_settings: runner.agentSettings,
+      initial_message: {
+        role: "user",
+        content: [{ type: "text", text: prompt }],
+        run: true,
       },
-    );
-    loop.runs += 1;
-    loop.lastRunAt = new Date().toISOString();
-    loop.lastConversationId = created?.conversation_id ?? created?.id ?? null;
-    loop.lastError = null;
-    const conversationId = loop.lastConversationId;
-    const runNumber = loop.runs;
-    await appendActivity({
-      kind: "loop",
-      title: `Loop run ${runNumber} started`,
-      detail: `${loop.goal.slice(0, 160)} · ${providerLabel} (${model})`,
-      ref: loop.id,
-      status: "started",
-    });
-    // A loop reports: watch this run and write its final answer to the log.
-    // This runs on the server, so it finishes with the tab closed.
-    if (conversationId) {
-      void watchLoopRun({ ctx, loop, conversationId, runNumber });
-    }
-  } catch (cause) {
-    loop.lastError = cause.message;
-    loop.failures = (loop.failures ?? 0) + 1;
-    await appendActivity({
-      kind: "loop",
-      title: "Loop run failed",
-      detail: `${loop.goal.slice(0, 140)} — ${cause.message}`,
-      ref: loop.id,
-      status: "failed",
-    });
-    // A loop that keeps failing stops itself instead of burning money.
-    if (loop.failures >= MAX_LOOP_FAILURES) {
-      loop.status = "paused";
-      if (loop.timer) clearInterval(loop.timer);
-      await appendActivity({
-        kind: "alert",
-        alertKind: "loopLimit",
-        title: "Loop paused after repeated failures",
-        detail: `${loop.goal.slice(0, 140)} — stopped after ${loop.failures} failed runs in a row.`,
-        ref: loop.id,
-        status: "warning",
-      });
-    }
-  } finally {
-    loop.busy = false;
-    loop.nextRunAt = new Date(
-      Date.now() + loop.intervalMinutes * 60_000,
-    ).toISOString();
-    const state = await loadState();
-    state.loops = [...loops.values()]
-      .filter((item) => item.accountId === loop.accountId)
-      .map(publicLoop);
-    await saveState(state);
-  }
-}
-
-/** Wait for one loop run and write its outcome into the activity log. */
-async function watchLoopRun({ ctx, loop, conversationId, runNumber }) {
-  const deadline = Date.now() + 30 * 60_000;
-  while (Date.now() < deadline) {
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 15_000));
-    let info = null;
-    try {
-      info = await agent(
-        ctx.backendUrl,
-        ctx.sessionKey,
-        `/api/conversations/${conversationId}`,
-      );
-    } catch {
-      continue;
-    }
-    const status = String(
-      info?.execution_status ?? info?.status ?? "",
-    ).toLowerCase();
-    if (/error|stuck/.test(status)) {
-      loop.lastError = status;
-      await appendActivity({
-        kind: "loop",
-        title: `Loop run ${runNumber} failed`,
-        detail: `${loop.goal.slice(0, 120)} — the agent reported ${status}`,
-        ref: loop.id,
-        status: "failed",
-      });
-      return;
-    }
-    if (/finished|completed|done|idle/.test(status)) {
-      const answer = await finalAnswerText(
-        ctx.backendUrl,
-        ctx.sessionKey,
-        conversationId,
-      );
-      await appendActivity({
-        kind: "loop",
-        title: `Loop run ${runNumber} reported`,
-        detail: (answer || "The run ended with no answer text.").slice(0, 600),
-        ref: loop.id,
-        status: answer ? "done" : "failed",
-      });
-      return;
-    }
-  }
-  await appendActivity({
-    kind: "loop",
-    title: `Loop run ${runNumber} still running`,
-    detail: `${loop.goal.slice(0, 140)} — no final report after 30 minutes`,
-    ref: loop.id,
-    status: "timeout",
+      confirmation_policy: { kind: "NeverConfirm" },
+    },
+    timeoutMs: 60_000,
   });
+  const id = created?.conversation_id ?? created?.id;
+  if (!id) {
+    throw new Error(
+      `Unexpected create reply: ${JSON.stringify(created).slice(0, 200)}`,
+    );
+  }
+  return {
+    kind: "conversation",
+    id,
+    conversationId: id,
+    detail: `${runner.label} (${runner.model})`,
+  };
 }
 
-function startLoopTimer(loop, ctx) {
-  if (loop.timer) clearInterval(loop.timer);
-  loop.accountId = loop.accountId ?? currentAccount();
-  loop.nextRunAt = new Date(
-    Date.now() + loop.intervalMinutes * 60_000,
-  ).toISOString();
-  loop.timer = setInterval(() => {
-    // The timer keeps the account context it was created in, so every run
-    // uses that account's own keys, repos and activity log.
-    accountStore.run(loop.accountId, () => void runLoopOnce(loop, ctx));
-  }, loop.intervalMinutes * 60_000);
-  loop.timer.unref?.();
+async function loopRunOutcome(run, { backendUrl, sessionKey }) {
+  if (run.kind === "conversation") {
+    return conversationOutcome(backendUrl, sessionKey, run.id);
+  }
+  const swarm = swarmRuns.get(run.id);
+  if (!swarm) {
+    return { state: "stopped", report: "The swarm is no longer stored." };
+  }
+  if (swarm.status === "running") return { state: "running" };
+  return {
+    state: swarm.status === "finished" ? "done" : "failed",
+    report:
+      swarm.status === "finished"
+        ? swarm.combined
+        : `No agent finished. ${swarm.workers[0]?.error ?? ""}`.trim(),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3161,12 +3179,40 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
   ensureDir(ACCOUNTS_DIR);
   const ctx = { backendUrl, sessionKey, projectRoot };
 
+  async function saveLoops(accountId) {
+    const state = await loadState();
+    state.loops = loops.forAccount(accountId).map(loops.stored);
+    await saveState(state);
+  }
+
+  const loops = createLoopEngine({
+    startRun: (loop) => startLoopRun(loop, ctx),
+    checkRun: (run) => loopRunOutcome(run, ctx),
+    stopRun: (run) =>
+      run.kind === "swarm"
+        ? stopSwarm(backendUrl, sessionKey, run.id)
+        : interruptConversation(backendUrl, sessionKey, run.id),
+    save: saveLoops,
+    log: appendActivity,
+    // Each run uses the keys, projects and activity log of its own account.
+    inAccount: (accountId, work) => accountStore.run(accountId, work),
+    limits: {
+      runsPerDay: MAX_LOOP_RUNS_PER_DAY,
+      failuresBeforeSlowdown: MAX_LOOP_FAILURES,
+      runTimeoutMs: LOOP_RUN_TIMEOUT_MS,
+      pollMs: LOOP_POLL_MS,
+    },
+  });
+
   // Everything a user saved comes back after a restart, for each account:
   // loops keep their schedule, swarms keep watching their real conversations,
   // uploaded connectors are installed again, and uploaded skills are written
   // back to the folders the Agent Server reads. Each account restores in its
   // own context, so one account never touches another account's secrets.
   void (async () => {
+    await clearExposedKey(backendUrl, sessionKey).catch((cause) =>
+      console.error(`[evercode] settings cleanup failed: ${cause.message}`),
+    );
     let accountIds = [ROOT_ACCOUNT];
     try {
       accountIds = await storedAccountIds();
@@ -3189,12 +3235,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
             }
           }
 
-          for (const saved of state.loops) {
-            if (saved.status !== "active") continue;
-            const loop = { ...saved, accountId, busy: false, timer: null };
-            loops.set(loop.id, loop);
-            startLoopTimer(loop, ctx);
-          }
+          for (const saved of state.loops) loops.add(accountId, saved);
 
           const savedServers = Object.entries(state.mcpServers ?? {});
           if (savedServers.length > 0) {
@@ -3336,9 +3377,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       },
       alerts: state.alerts ?? { keyLeakAlerts: true, keyLimitAlerts: true },
       activity: state.activity.slice(0, 120),
-      loops: [...loops.values()]
-        .filter((loop) => loop.accountId === accountId)
-        .map(publicLoop),
+      loops: loops.forAccount(accountId).map(publicLoop),
       swarms: [...swarmRuns.values()]
         .filter((run) => (run.accountId ?? ROOT_ACCOUNT) === accountId)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
@@ -3835,12 +3874,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       }
       await deleteAccountRow(account.id);
       stateCache.delete(account.id);
-      for (const [id, loop] of loops) {
-        if (loop.accountId === account.id) {
-          if (loop.timer) clearInterval(loop.timer);
-          loops.delete(id);
-        }
-      }
+      for (const loop of loops.forAccount(account.id)) await loops.remove(loop);
       for (const [id, run] of swarmRuns) {
         if (run.accountId === account.id) swarmRuns.delete(id);
       }
@@ -4139,12 +4173,20 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     const keyMatch = /^\/evercode\/api\/keys\/([\w-]+)$/.exec(pathname);
     if (keyMatch && method === "DELETE") {
       const state = await loadState();
-      const before = state.providers.length;
-      state.providers = state.providers.filter(
-        (provider) => provider.id !== keyMatch[1],
-      );
+      const removed = state.providers.find((item) => item.id === keyMatch[1]);
+      state.providers = state.providers.filter((item) => item !== removed);
       await saveState(state);
-      json(res, 200, { removed: before !== state.providers.length });
+      if (removed) {
+        await forgetProvider(backendUrl, sessionKey, removed).catch((cause) =>
+          appendActivity({
+            kind: "key",
+            title: `${removed.label} key removed, but the app still has a copy`,
+            detail: `Delete the model profile ${providerProfileName(removed)} in Settings > LLM. ${cause.message}`,
+            status: "failed",
+          }),
+        );
+      }
+      json(res, 200, { removed: Boolean(removed) });
       return;
     }
 
@@ -4613,7 +4655,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       );
       if (active.length >= MAX_ACTIVE_SWARMS) {
         throw new Error(
-          `You already have ${active.length} running swarm(s). Wait for one to finish or stop it first.`,
+          `You already have ${active.length} running swarm(s). Wait for one to finish.`,
         );
       }
       const run = await startSwarm({
@@ -4666,10 +4708,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         throw new Error(
           "That goal is too long. Keep it under 8000 characters.",
         );
-      const mine = [...loops.values()].filter(
-        (item) =>
-          item.accountId === currentAccount() && item.status === "active",
-      );
+      const mine = loops
+        .forAccount(currentAccount())
+        .filter((item) => item.status === "active");
       if (mine.length >= MAX_ACTIVE_LOOPS) {
         throw new Error(
           `You can run ${MAX_ACTIVE_LOOPS} standing loops at once. Stop one first.`,
@@ -4686,9 +4727,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const preset =
         SWARM_PRESETS.find((item) => item.id === text(body.preset)) ??
         SWARM_PRESETS[0];
-      const loop = {
+      const loop = loops.add(currentAccount(), {
         id: randomUUID(),
-        accountId: currentAccount(),
         goal,
         repo: text(body.repo) || null,
         branch: text(body.branch) || null,
@@ -4696,22 +4736,12 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         workers,
         preset: preset.id,
         status: "active",
-        runs: 0,
-        lastRunAt: null,
-        lastConversationId: null,
-        lastError: null,
         startedAt: new Date().toISOString(),
-        nextRunAt: null,
-        busy: false,
-        timer: null,
-      };
-      loops.set(loop.id, loop);
-      startLoopTimer(loop, ctx);
-      const state = await loadState();
-      state.loops = [...loops.values()]
-        .filter((item) => item.accountId === currentAccount())
-        .map(publicLoop);
-      await saveState(state);
+        nextRunAt: new Date(
+          Date.now() + (body.runNow ? 0 : intervalMinutes * 60_000),
+        ).toISOString(),
+      });
+      await saveLoops(currentAccount());
       await appendActivity({
         kind: "loop",
         title:
@@ -4722,7 +4752,6 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         ref: loop.id,
         status: "active",
       });
-      if (body.runNow) void runLoopOnce(loop, ctx);
       json(res, 200, { loop: publicLoop(loop) });
       return;
     }
@@ -4732,7 +4761,11 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const loop = loops.get(loopRun[1]);
       if (!loop || loop.accountId !== currentAccount())
         throw new Error("That loop is not running.");
-      void runLoopOnce(loop, ctx);
+      if (!loops.runNow(loop)) {
+        throw new Error(
+          "This loop is working right now. The next run starts when this one ends.",
+        );
+      }
       json(res, 200, { ok: true, loop: publicLoop(loop) });
       return;
     }
@@ -4741,13 +4774,8 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
     if (loopDelete && method === "DELETE") {
       const found = loops.get(loopDelete[1]);
       const loop = found && found.accountId === currentAccount() ? found : null;
-      if (loop?.timer) clearInterval(loop.timer);
-      if (loop) loops.delete(loopDelete[1]);
-      const state = await loadState();
-      state.loops = [...loops.values()]
-        .filter((item) => item.accountId === currentAccount())
-        .map(publicLoop);
-      await saveState(state);
+      if (loop) await loops.remove(loop);
+      await saveLoops(currentAccount());
       await appendActivity({
         kind: "loop",
         title: "24/7 loop stopped",

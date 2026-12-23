@@ -119,10 +119,14 @@ export interface StandingLoop {
   branch: string | null;
   intervalMinutes: number;
   status: string;
+  /** A run is in progress. The next one starts after it ends. */
+  running?: boolean;
   runs: number;
   lastRunAt: string | null;
   lastConversationId: string | null;
   lastError: string | null;
+  /** Final answer of the last good run. The next run continues from it. */
+  lastReport?: string | null;
   nextRunAt: string | null;
   startedAt: string;
   /** Agents deployed on each tick. More than one is a scheduled swarm. */

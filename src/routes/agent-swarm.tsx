@@ -186,6 +186,17 @@ export default function AgentsPage() {
     }
   };
 
+  const runNow = async (id: string) => {
+    try {
+      await runLoopNow(id);
+      await refresh();
+    } catch (cause) {
+      setNotice(
+        cause instanceof Error ? cause.message : "The run did not start.",
+      );
+    }
+  };
+
   const stop = async (id: string) => {
     try {
       await stopLoop(id);
@@ -591,10 +602,10 @@ export default function AgentsPage() {
               </div>
               <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                 The loop lives in the server process, not the tab. It starts a
-                real agent run on your interval, uses only this account&apos;s
-                keys, and writes what it did to the activity log. Saved loops
-                start again after a server restart; the server process must stay
-                up for them to run.
+                real agent run on your interval and never asks for approval. It
+                uses this account&apos;s keys, or the model from the app
+                settings when no key works. Each run continues from the last
+                report. Saved loops start again after a server restart.
               </p>
 
               <div className="mt-5 flex flex-col gap-3">
@@ -746,9 +757,10 @@ export default function AgentsPage() {
                         {loop.goal}
                       </p>
                       <span
-                        className={`ec-mono text-[10.5px] uppercase tracking-[0.12em] ${statusTone(loop.status)}`}
+                        className={`ec-mono text-[10.5px] uppercase tracking-[0.12em] ${statusTone(loop.running ? "running" : loop.status)}`}
+                        data-testid="loop-status"
                       >
-                        {loop.status}
+                        {loop.running ? "working now" : loop.status}
                       </span>
                     </div>
                     <p className="ec-mono mt-2 text-[10.5px] leading-relaxed text-[color:var(--ec-bone-faint)]">
@@ -770,12 +782,19 @@ export default function AgentsPage() {
                         {loop.lastError}
                       </p>
                     ) : null}
+                    {loop.lastReport ? (
+                      <p
+                        className="mt-1 line-clamp-3 break-words text-[11.5px] text-[color:var(--ec-bone-dim)]"
+                        data-testid="loop-report"
+                      >
+                        {loop.lastReport}
+                      </p>
+                    ) : null}
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          void runLoopNow(loop.id).then(() => refresh())
-                        }
+                        onClick={() => void runNow(loop.id)}
+                        disabled={loop.running}
                         className="ec-button h-8 px-2.5 text-[11px]"
                       >
                         <Play className="size-3" /> Run now

@@ -23,7 +23,12 @@ import { join, extname, normalize, resolve } from "node:path";
 import { brotliCompress, gzip, constants } from "node:zlib";
 import { promisify } from "node:util";
 
-import { createProxyHandlers, createRouter } from "./proxy-utils.mjs";
+import {
+  createProxyHandlers,
+  createRouter,
+  isServerInfoRequest,
+  proxyServerInfoRequest,
+} from "./proxy-utils.mjs";
 import { createControlPlane } from "./evercode-control-plane.mjs";
 
 const brotli = promisify(brotliCompress);
@@ -80,6 +85,8 @@ const bundledConnectors = [
   },
 ];
 const routes = getRouteArgs();
+// Tells agents which local services they can reach, such as automations.
+const runtimeServicesInfo = getArg("runtime-services-info", "");
 const route = createRouter(routes, null);
 
 // Server-side features (key vault, model routing, MCP upload, git, swarm,
@@ -295,6 +302,14 @@ const server = createServer(async (req, res) => {
   // Backend paths (API, sockets, /server_info, ...) go to the Agent Server.
   const target = route(req.url ?? "/");
   if (target) {
+    if (
+      runtimeServicesInfo &&
+      isServerInfoRequest(req) &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
+      proxyServerInfoRequest(req, res, target, runtimeServicesInfo);
+      return;
+    }
     proxy.proxyHttp(req, res, target);
     return;
   }
