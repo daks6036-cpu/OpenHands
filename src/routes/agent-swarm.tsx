@@ -317,7 +317,7 @@ export default function AgentsPage() {
         </div>
 
         {tab === "swarm" ? (
-          <div className="relative mt-8 grid gap-6 lg:grid-cols-[1fr_1.1fr]">
+          <div className="relative mt-8 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <section className="ec-panel ec-tick p-6">
               <div className="flex items-center gap-2">
                 <Sparkles className="size-4 text-[color:var(--ec-acid)]" />
@@ -595,7 +595,7 @@ export default function AgentsPage() {
         ) : null}
 
         {tab === "always-on" ? (
-          <div className="relative mt-8 grid gap-6 lg:grid-cols-[1fr_1.1fr]">
+          <div className="relative mt-8 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <section className="ec-panel ec-tick p-6">
               <div className="flex items-center gap-2">
                 <Radio className="size-4 text-[color:var(--ec-acid)]" />

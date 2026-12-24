@@ -54,7 +54,11 @@ import {
   LOCAL_MODEL_NAME,
   localModelPort,
 } from "./evercode-local-model.mjs";
-import { createLoopEngine, loopGoalWithHistory } from "./evercode-loops.mjs";
+import {
+  createLoopEngine,
+  loopGoalWithHistory,
+  loopRunPrompt,
+} from "./evercode-loops.mjs";
 import { createSignIn, loadSignInConfig } from "./evercode-sign-in.mjs";
 
 const STATE_VERSION = 1;
@@ -2191,7 +2195,6 @@ function publicLoop(loop) {
 
 /** Start one run of a loop: a single conversation, or a swarm of agents. */
 async function startLoopRun(loop, { backendUrl, sessionKey }) {
-  const goal = loopGoalWithHistory(loop);
   // Loops without a project get a folder each, so they never mix their files.
   const workingDir =
     loop.folder ??
@@ -2202,7 +2205,7 @@ async function startLoopRun(loop, { backendUrl, sessionKey }) {
       backendUrl,
       sessionKey,
       goal: loop.goal,
-      history: goal,
+      history: loopGoalWithHistory(loop),
       workers: loop.workers,
       preset: loop.preset,
       repo: loop.repo,
@@ -2225,18 +2228,7 @@ async function startLoopRun(loop, { backendUrl, sessionKey }) {
   }
 
   const runner = await resolveRunner(backendUrl, sessionKey);
-  const prompt = [
-    loop.repo
-      ? `Repository: ${loop.repo}${loop.branch ? ` (branch ${loop.branch})` : ""}.`
-      : "",
-    `Standing goal: ${goal}`,
-    "",
-    "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
-    "Nobody watches this run, so check your own work: run the code and its tests, and fix what fails before you stop.",
-    "Report what changed, what you checked, and what is still open.",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const prompt = loopRunPrompt(loop);
   const created = await agent(backendUrl, sessionKey, "/api/conversations", {
     method: "POST",
     body: {

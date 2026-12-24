@@ -221,6 +221,13 @@
     box-shadow 160ms ease;
 }
 
+/* These rules are not in a layer, so they win over height utilities. */
+textarea.ec-input {
+  height: auto;
+  min-height: 92px;
+  padding: 10px 13px;
+}
+
 .ec-input::placeholder {
   color: var(--ec-bone-faint);
 }

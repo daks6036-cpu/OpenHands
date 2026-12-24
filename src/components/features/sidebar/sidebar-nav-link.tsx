@@ -126,6 +126,9 @@ export function SidebarNavLink({
         collapsed ? (
           <SidebarCollapsedIconSlot active={active}>
             {icon}
+            {badge ? (
+              <span className="absolute top-1.5 right-1.5 flex">{badge}</span>
+            ) : null}
           </SidebarCollapsedIconSlot>
         ) : (
           <span className={SIDEBAR_ICON_SLOT_CLASS}>{icon}</span>

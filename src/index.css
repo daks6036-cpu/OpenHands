@@ -286,6 +286,8 @@ code {
 }
 
 .home-live-dot {
+  display: inline-block;
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 9999px;

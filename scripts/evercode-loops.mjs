@@ -271,3 +271,24 @@ export function loopGoalWithHistory(loop) {
     loop.lastReport,
   ].join("\n");
 }
+
+/**
+ * The message that starts one run with a single agent. Nobody reads along, so
+ * it also says what a person would have said on the way: check the work, tick
+ * it off, and do not let one hard item stop everything that comes after it.
+ */
+export function loopRunPrompt(loop) {
+  const branch = loop.branch ? ` (branch ${loop.branch})` : "";
+  return [
+    loop.repo ? `Repository: ${loop.repo}${branch}.` : "",
+    `Standing goal: ${loopGoalWithHistory(loop)}`,
+    "",
+    "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
+    "Nobody watches this run, so check your own work: run the code and its tests, and fix what fails before you stop.",
+    "If the work comes from a list, such as a TODO file, mark each item you finished in that file before you stop. The next run starts with the first open item.",
+    "If something still fails after three attempts, stop working on it. Mark it as stuck in the list, say in one line what fails, and leave it for a person. The next run goes on with the item after it.",
+    "Report what changed, what you checked, and what is still open.",
+  ]
+    .filter((line, index) => line || index > 0)
+    .join("\n");
+}

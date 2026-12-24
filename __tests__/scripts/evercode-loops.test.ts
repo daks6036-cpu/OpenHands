@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createLoopEngine,
   loopGoalWithHistory,
+  loopRunPrompt,
 } from "../../scripts/evercode-loops.mjs";
 
 const MINUTE = 60_000;
@@ -256,5 +257,29 @@ describe("evercode loop engine", () => {
     expect(t.stopRun).toHaveBeenCalledWith(
       expect.objectContaining({ id: "late" }),
     );
+  });
+});
+
+describe("loopRunPrompt", () => {
+  const loop = { goal: "Finish TODO.md", repo: null, branch: null };
+
+  it("carries the goal and the report of the run before it", () => {
+    const prompt = loopRunPrompt({ ...loop, lastReport: "Item 1 is done." });
+    expect(prompt).toMatch(/^Standing goal: Finish TODO\.md\n/);
+    expect(prompt).toContain("Item 1 is done.");
+  });
+
+  it("names the repository and its branch first", () => {
+    const project = { ...loop, repo: "me/app" };
+    expect(loopRunPrompt(project)).toMatch(/^Repository: me\/app\.\n/);
+    expect(loopRunPrompt({ ...project, branch: "dev" })).toMatch(
+      /^Repository: me\/app \(branch dev\)\.\n/,
+    );
+  });
+
+  it("tells the agent to tick finished work and to leave stuck work", () => {
+    const prompt = loopRunPrompt(loop);
+    expect(prompt).toContain("mark each item you finished");
+    expect(prompt).toContain("after three attempts");
   });
 });
