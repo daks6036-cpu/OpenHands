@@ -2,13 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { CheckCircle2, CircleAlert, RefreshCw, XCircle } from "lucide-react";
 import { BrandMark } from "#/components/shared/brand/brand-mark";
-import {
-  getSession,
-  hasVault,
-  isVaultUnlocked,
-  listStoredProviders,
-} from "#/utils/local-vault";
+import { getSession } from "#/utils/local-vault";
 import { getSignInAvailability } from "#/utils/control-plane";
+import { useLlmConfigured } from "#/hooks/use-llm-configured";
+import { useRefreshChatModel } from "#/hooks/use-refresh-chat-model";
 import "#/styles/brand.css";
 
 type CheckStatus = "pass" | "warn" | "fail" | "running";
@@ -78,18 +75,22 @@ export default function HealthCheckPage() {
   const [rawInfo, setRawInfo] = useState<Record<string, unknown> | null>(null);
   const [running, setRunning] = useState(false);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
+  const model = useLlmConfigured();
+  const refreshChatModel = useRefreshChatModel();
 
   const run = useCallback(async () => {
     setRunning(true);
     setResults([]);
-    const next: CheckResult[] = [];
+    void refreshChatModel();
 
-    const push = (result: CheckResult) => {
-      next.push(result);
-      setResults([...next]);
-    };
+    // A check with the same id replaces the one before it.
+    const push = (result: CheckResult) =>
+      setResults((before) => [
+        ...before.filter(({ id }) => id !== result.id),
+        result,
+      ]);
 
-    // Browser storage: accounts and the sealed vault live here.
+    // Browser storage: the session of this visitor lives here.
     let storageOk = true;
     try {
       window.localStorage.setItem("evercode.probe", "1");
@@ -131,18 +132,6 @@ export default function HealthCheckPage() {
       status: session ? "pass" : "warn",
     });
 
-    push({
-      id: "vault",
-      group: "storage",
-      label: "Key vault",
-      detail: hasVault()
-        ? isVaultUnlocked()
-          ? `Unlocked · ${listStoredProviders().length} provider key(s)`
-          : "Sealed. Unlock it to use provider keys."
-        : "No vault yet. Create one on the login page.",
-      status: hasVault() ? (isVaultUnlocked() ? "pass" : "warn") : "warn",
-    });
-
     const signIn = await getSignInAvailability().catch(() => null);
     for (const [id, label] of [
       ["google", "Google sign-in"],
@@ -180,19 +169,6 @@ export default function HealthCheckPage() {
       status: server.ok ? "pass" : "fail",
     });
 
-    if (server.info) {
-      const keySet = server.info.llm_api_key_is_set === true;
-      push({
-        id: "llm",
-        group: "server",
-        label: "Model credentials",
-        detail: keySet
-          ? "The agent server reports a model key. Chat can run."
-          : "No model key on the server. Add one under Settings → LLM.",
-        status: keySet ? "pass" : "fail",
-      });
-    }
-
     const proxyOk = server.ok;
     push({
       id: "api",
@@ -206,15 +182,34 @@ export default function HealthCheckPage() {
 
     setCheckedAt(new Date().toLocaleTimeString());
     setRunning(false);
-  }, []);
+  }, [refreshChatModel]);
 
   useEffect(() => {
     void run();
   }, [run]);
 
-  const failures = results.filter((item) => item.status === "fail").length;
-  const warnings = results.filter((item) => item.status === "warn").length;
-  const passes = results.filter((item) => item.status === "pass").length;
+  let modelStatus: CheckStatus = model.isConfigured ? "pass" : "fail";
+  let modelDetail = model.isConfigured
+    ? "A model is set up. Chat can run."
+    : "No model yet, so no chat can run. Add a key or use the free model on the Providers page.";
+  if (model.isLoading) {
+    modelStatus = "running";
+    modelDetail = "Reading the model settings…";
+  }
+  // The same source as the home page, so both always say the same.
+  const checks: CheckResult[] = [
+    ...results,
+    {
+      id: "llm",
+      group: "server",
+      label: "Model",
+      detail: modelDetail,
+      status: modelStatus,
+    },
+  ];
+  const failures = checks.filter((item) => item.status === "fail").length;
+  const warnings = checks.filter((item) => item.status === "warn").length;
+  const passes = checks.filter((item) => item.status === "pass").length;
   const verdict = running
     ? "running"
     : failures > 0
@@ -282,7 +277,7 @@ export default function HealthCheckPage() {
         </section>
 
         <div className="mt-6 grid gap-3">
-          {results.map((result) => (
+          {checks.map((result) => (
             <div
               key={result.id}
               data-testid={`health-${result.id}`}
@@ -314,6 +309,9 @@ export default function HealthCheckPage() {
         ) : null}
 
         <div className="mt-8 flex flex-wrap gap-2">
+          <Link to="/providers" className="ec-button h-10">
+            Providers
+          </Link>
           <Link to="/settings/llm" className="ec-button h-10">
             Model settings
           </Link>

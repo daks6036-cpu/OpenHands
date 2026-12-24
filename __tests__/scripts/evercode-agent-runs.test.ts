@@ -96,7 +96,9 @@ describe("evercode loop and swarm runs", () => {
         if (path === "/v1/models") return reply(200, { data: [{ id: "m" }] });
         if (path === "/api/profiles") {
           return reply(200, {
-            profiles: activeProfile ? [{ name: activeProfile }] : [],
+            profiles: activeProfile
+              ? [{ name: activeProfile, api_key_set: true }]
+              : [],
             active_profile: activeProfile || null,
           });
         }
@@ -128,6 +130,11 @@ describe("evercode loop and swarm runs", () => {
     vi.stubEnv("EVERCODE_STATE_DIR", stateDir);
     vi.stubEnv("EVERCODE_LOOP_POLL_MS", "20");
     backendUrl = await listen(backend);
+    // The free model is "installed" with the stand-in as its server.
+    vi.stubEnv("EVERCODE_RUNS_LOCAL_MODEL", "1");
+    vi.stubEnv("EVERCODE_LOCAL_MODEL_PORT", new URL(backendUrl).port);
+    vi.stubEnv("EVERCODE_LLAMA_SERVER", "/opt/llama-server");
+    vi.stubEnv("EVERCODE_LOCAL_MODEL_FILE", "/opt/model.gguf");
     await startControlPlane();
     token = (await call("POST", "/accounts/guest", {})).body.token;
   });
@@ -215,6 +222,83 @@ describe("evercode loop and swarm runs", () => {
     );
   }, 15_000);
 
+  it("uses the first working key for chats, and keeps a model that is set", async () => {
+    const key = (baseUrl: string) => ({
+      provider: "llamacpp",
+      apiKey: "sk-first",
+      baseUrl,
+      model: "m",
+    });
+    const activations = () =>
+      requests.filter(({ path }) => path.endsWith("/activate"));
+    requests.length = 0;
+
+    const broken = await call("POST", "/keys", key("http://127.0.0.1:1/v1"));
+    expect(broken.body).toMatchObject({ applied: false });
+    expect(activations()).toHaveLength(0);
+
+    const first = await call("POST", "/keys", key(`${backendUrl}/v1`));
+    expect(first.body).toMatchObject({ applied: true, health: { ok: true } });
+    expect(activations()).toHaveLength(1);
+
+    activeProfile = "chosen-in-settings";
+    const second = await call("POST", "/keys", key(`${backendUrl}/v1`));
+    expect(second.body).toMatchObject({ applied: false });
+    expect(activations()).toHaveLength(1);
+
+    // "Test" asks the provider again, and not the answer it has from before.
+    const probes = () => requests.filter(({ path }) => path === "/v1/models");
+    const before = probes().length;
+    await call("POST", `/keys/${second.body.provider.id}/test`);
+    await call("POST", `/keys/${second.body.provider.id}/test`);
+    expect(probes()).toHaveLength(before + 2);
+
+    activeProfile = "";
+    for (const { body } of [broken, second]) {
+      await call("DELETE", `/keys/${body.provider.id}`);
+    }
+  });
+
+  it("sets up the free model for a guest without a key", async () => {
+    const { body: before } = await call("GET", "/local-model");
+    expect(before).toMatchObject({ available: true, state: "off" });
+    // Its key is made by the server; nobody can type one.
+    const typed = { provider: "free-model", apiKey: "sk-mine" };
+    expect((await call("POST", "/keys", typed)).status).toBe(400);
+
+    requests.length = 0;
+    await call("POST", "/local-model");
+    await vi.waitFor(async () =>
+      expect((await call("GET", "/local-model")).body.state).toBe("ready"),
+    );
+    const [profile, activate] = requests.filter(
+      ({ method, path }) =>
+        method === "POST" && path.startsWith("/api/profiles/"),
+    );
+    expect(profile.path).toMatch(/^\/api\/profiles\/free-model-/);
+    const { llm } = profile.body as { llm: Record<string, unknown> };
+    expect(llm).toMatchObject({
+      model: "openai/qwen3.5-4b",
+      base_url: `${backendUrl}/v1`,
+      timeout: 3600,
+      max_output_tokens: 4096,
+    });
+    // The Agent Server refuses a model with a smaller context.
+    expect(llm.max_input_tokens).toBeGreaterThanOrEqual(16384);
+    expect(activate.path).toBe(`${profile.path}/activate`);
+
+    const { providers, providerCatalog, localProviders } = (
+      await call("GET", "/state")
+    ).body;
+    expect(providers).toHaveLength(1);
+    for (const list of [providerCatalog, localProviders]) {
+      expect(list.map((item: { id: string }) => item.id)).not.toContain(
+        "free-model",
+      );
+    }
+    await call("DELETE", `/keys/${providers[0].id}`);
+  });
+
   it("selects a model through an encrypted profile, and removes it with its key", async () => {
     const saved = await call("POST", "/keys", {
       provider: "llamacpp",
@@ -238,6 +322,8 @@ describe("evercode loop and swarm runs", () => {
             model: "openai/m",
             api_key: "sk-secret",
             base_url: `${backendUrl}/v1`,
+            // A model on a slow computer needs more than the usual 5 minutes.
+            timeout: 3600,
           },
         },
       },

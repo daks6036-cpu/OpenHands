@@ -13,6 +13,7 @@ import {
 import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { Mascot } from "#/components/shared/brand/mascot";
 import { CookieConsent } from "#/components/shared/cookie-consent";
+import { useRefreshChatModel } from "#/hooks/use-refresh-chat-model";
 import { BRAND, readEnv } from "#/utils/brand";
 import {
   createAccount,
@@ -147,6 +148,7 @@ function StepDots({ step }: { step: Step }) {
  */
 export default function LoginPage() {
   const navigate = useNavigate();
+  const refreshChatModel = useRefreshChatModel();
   const [mode, setMode] = useState<Mode>("sign-up");
   const [step, setStep] = useState<Step>("account");
   const [email, setEmail] = useState(() => getAccount()?.email ?? "");
@@ -485,6 +487,7 @@ export default function LoginPage() {
         model: model || undefined,
         baseUrl: baseUrl || undefined,
       });
+      if (result.applied) await refreshChatModel();
       setKeyNote(result.health.detail);
       setKeyNoteOk(result.health.ok);
       setApiKey("");

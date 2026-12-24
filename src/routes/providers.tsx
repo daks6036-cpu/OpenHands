@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   CheckCircle2,
@@ -14,11 +13,8 @@ import {
   Zap,
 } from "lucide-react";
 import { BrandMark } from "#/components/shared/brand/brand-mark";
-import SettingsService from "#/api/settings-service/settings-service.api";
-import {
-  LLM_PROFILES_QUERY_KEYS,
-  SETTINGS_QUERY_KEYS,
-} from "#/hooks/query/query-keys";
+import { useFreeModel } from "#/hooks/use-free-model";
+import { useRefreshChatModel } from "#/hooks/use-refresh-chat-model";
 import { BRAND } from "#/utils/brand";
 import {
   addProviderKey,
@@ -39,7 +35,8 @@ interface RouteAttempt {
 }
 
 export default function ProvidersPage() {
-  const queryClient = useQueryClient();
+  const refreshChatModel = useRefreshChatModel();
+  const freeModel = useFreeModel();
   const [state, setState] = useState<ControlPlaneState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -70,9 +67,11 @@ export default function ProvidersPage() {
     }
   }, []);
 
+  // Also when the free model is ready: its key is in the list then.
+  const freeModelState = freeModel.status?.state;
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, freeModelState]);
 
   const catalog: ProviderCatalogEntry[] = state?.providerCatalog ?? [];
   const selected = catalog.find((entry) => entry.id === provider);
@@ -93,8 +92,12 @@ export default function ProvidersPage() {
       setLabel("");
       setModel("");
       setBaseUrl("");
-      setSaveNote(result.health.detail);
-      await refresh();
+      setSaveNote(
+        result.applied
+          ? `${result.health.detail} Chats use it now.`
+          : result.health.detail,
+      );
+      await Promise.all([refresh(), refreshChatModel()]);
     } catch (cause) {
       setSaveNote(
         cause instanceof Error ? cause.message : "The key was not saved.",
@@ -118,21 +121,11 @@ export default function ProvidersPage() {
     }
   };
 
-  // The app's model changed on the server, so chats must read it again.
-  const reloadAppModel = async () => {
-    SettingsService.invalidateCache();
-    await Promise.all(
-      [LLM_PROFILES_QUERY_KEYS.all, SETTINGS_QUERY_KEYS.all].map((queryKey) =>
-        queryClient.invalidateQueries({ queryKey }),
-      ),
-    );
-  };
-
   const removeKey = async (id: string) => {
     setBusyId(id);
     try {
       await deleteProviderKey(id);
-      await Promise.all([refresh(), reloadAppModel()]);
+      await Promise.all([refresh(), refreshChatModel()]);
     } finally {
       setBusyId(null);
     }
@@ -153,7 +146,7 @@ export default function ProvidersPage() {
           `${result.provider?.label} answered, but chats still use the previous model: ${result.applyError}`,
         );
       }
-      await Promise.all([refresh(), reloadAppModel()]);
+      await Promise.all([refresh(), refreshChatModel()]);
     } catch (cause) {
       setRouteNote(cause instanceof Error ? cause.message : "Routing failed.");
     } finally {
@@ -222,6 +215,54 @@ export default function ProvidersPage() {
           </p>
         ) : null}
 
+        {freeModel.status ? (
+          <section
+            className="ec-card relative mt-8 flex flex-wrap items-center gap-4 p-5"
+            data-testid="providers-free-model"
+          >
+            <div className="min-w-0 flex-1 basis-72">
+              <h2 className="text-base font-semibold">
+                No API key? Use the free model
+              </h2>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                Qwen3.5 4B runs on this server, so nothing leaves it and nothing
+                costs money. It is slower and less capable than a paid model. On
+                a small server the first answer can take several minutes.
+              </p>
+              <p
+                role="status"
+                className="mt-2 break-words text-[12.5px] text-[color:var(--ec-bone)]"
+              >
+                {freeModel.status.reason}
+                {freeModelState === "downloading"
+                  ? `Downloading: ${freeModel.percent}%. You can leave this page.`
+                  : null}
+                {freeModelState === "starting" ? "Starting…" : null}
+                {freeModelState === "ready"
+                  ? "Installed. It starts together with this server."
+                  : null}
+                {freeModelState === "failed" ? freeModel.status.error : null}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={freeModel.install}
+              disabled={!freeModel.status.available || freeModel.working}
+              className="ec-button ec-button-primary"
+              data-testid="providers-free-model-install"
+            >
+              {freeModel.working ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Cpu className="size-4" />
+              )}
+              {freeModel.downloadGigabytes && freeModelState !== "ready"
+                ? `Use the free model (${freeModel.downloadGigabytes} GB)`
+                : "Use the free model"}
+            </button>
+          </section>
+        ) : null}
+
         <div className="relative mt-8 grid gap-6 lg:grid-cols-[1fr_1fr]">
           <section className="ec-panel ec-tick p-6">
             <div className="flex items-center gap-2">
@@ -232,9 +273,10 @@ export default function ProvidersPage() {
               The key is checked against the provider before it is stored, then
               sealed with AES-256-GCM in your account&apos;s own vault. The
               browser never gets it back, and no other account can read or
-              overwrite it. &quot;Pick a working model&quot; makes a key the
-              model for every chat in this app, whoever sends it. A localhost
-              model server needs no real key.
+              overwrite it. The first working key becomes the model for every
+              chat in this app, whoever sends it. &quot;Pick a working
+              model&quot; changes that later. A localhost model server needs no
+              real key.
             </p>
 
             <div className="mt-5 flex flex-col gap-3">

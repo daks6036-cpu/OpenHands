@@ -134,6 +134,7 @@ export function HomeChatLauncher() {
   // Block sending entirely when there's no usable LLM; the banner above the
   // launcher (rendered by the home route) explains it and offers setup.
   const llmBlocked = !isLlmConfigLoading && !isLlmConfigured;
+  const [triedWithoutModel, setTriedWithoutModel] = useState(false);
   const {
     images,
     files,
@@ -509,7 +510,23 @@ export function HomeChatLauncher() {
           />
         </div>
 
-        <div className="w-full">
+        <div
+          className="w-full"
+          onKeyDownCapture={(event) => {
+            // The text field ignores Enter while sending is off, so say why.
+            if (
+              llmBlocked &&
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.target instanceof Element &&
+              event.target.closest("[contenteditable]")
+            ) {
+              event.preventDefault();
+              setTriedWithoutModel(true);
+            }
+          }}
+        >
           <CustomChatInput
             onSubmit={handleSubmitWithModelGuard}
             onFilesPaste={handleUpload}
@@ -521,6 +538,17 @@ export function HomeChatLauncher() {
             }
           />
         </div>
+
+        {/* Here and not as a toast: that covers the setup buttons above. */}
+        {llmBlocked && triedWithoutModel && (
+          <p
+            role="alert"
+            data-testid="home-composer-no-model"
+            className="text-sm text-feedback-warning"
+          >
+            {t(I18nKey.HOME$LLM_NOT_CONFIGURED_MESSAGE)}
+          </p>
+        )}
 
         {!activeLaunch && isolated && (
           <p role="status" className="text-xs text-text-secondary">

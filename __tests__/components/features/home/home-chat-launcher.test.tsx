@@ -1,5 +1,11 @@
 import { useConversationLaunchStore } from "#/stores/conversation-launch-store";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
@@ -140,15 +146,18 @@ vi.mock("#/components/features/chat/custom-chat-input", () => ({
     disabled?: boolean;
     placeholder?: string;
   }) => (
-    <button
-      type="button"
-      data-testid="stub-chat-submit"
-      data-placeholder={placeholder}
-      disabled={disabled}
-      onClick={() => onSubmit("hello world")}
-    >
-      stub submit
-    </button>
+    <>
+      <div contentEditable data-testid="stub-chat-text" />
+      <button
+        type="button"
+        data-testid="stub-chat-submit"
+        data-placeholder={placeholder}
+        disabled={disabled}
+        onClick={() => onSubmit("hello world")}
+      >
+        stub submit
+      </button>
+    </>
   ),
 }));
 
@@ -616,6 +625,14 @@ describe("HomeChatLauncher", () => {
 
     // The send is disabled, so the agent can't be handed a request it can't run.
     expect(screen.getByTestId("stub-chat-submit")).toBeDisabled();
+    // Enter must say why nothing is sent.
+    expect(
+      screen.queryByTestId("home-composer-no-model"),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId("stub-chat-text"), { key: "Enter" });
+    expect(screen.getByTestId("home-composer-no-model")).toHaveTextContent(
+      "HOME$LLM_NOT_CONFIGURED_MESSAGE",
+    );
     expect(createSpy).not.toHaveBeenCalled();
   });
 
@@ -1452,7 +1469,9 @@ describe("HomeChatLauncher", () => {
     ).toBe(true);
 
     // Return to the composer from the failed-launch view and retry.
-    await user.click(await screen.findByRole("button", { name: "BUTTON$EDIT" }));
+    await user.click(
+      await screen.findByRole("button", { name: "BUTTON$EDIT" }),
+    );
     await user.click(screen.getByTestId("stub-chat-submit"));
     await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
     expect(createSpy.mock.lastCall?.[0]).toMatchObject({

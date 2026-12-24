@@ -14,8 +14,9 @@
  * without asking. Who can open the port can therefore run commands on this
  * machine. Use `--host 127.0.0.1`, or put a sign-in in front of it.
  *
- * Requirements: `npm run build`, and an LLM key entered in the app. The stack
- * starts without a key; agent runs then report that no model is available.
+ * Requirements: `npm run build`, and a model: an LLM key entered in the app, or
+ * the free model of scripts/evercode-local-model.mjs, which this script runs
+ * once someone installed it in the app.
  *
  * Usage: npm run serve:real [-- --port 3000] [--host 0.0.0.0]
  */
@@ -46,6 +47,10 @@ import {
   resolveAutomationKvSecret,
   seedAutomationSecret,
 } from "./dev-with-automation.mjs";
+import {
+  localModelDir,
+  readLocalModelLaunch,
+} from "./evercode-local-model.mjs";
 import { answers, superviseProcess } from "./service-supervisor.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -103,6 +108,30 @@ function run(name, launch, healthUrl, parseLogLine = () => null) {
     log: (message) => log(name, message),
   });
   services.push(supervisor);
+  return supervisor;
+}
+
+/** Run the free model while its launch file is there. The app writes it. */
+async function followLocalModel() {
+  const dir = localModelDir();
+  let current = null;
+  while (!shuttingDown) {
+    const launch = readLocalModelLaunch(dir);
+    const id = launch && JSON.stringify(launch);
+    if (id !== (current?.id ?? null)) {
+      if (current) {
+        services.splice(services.indexOf(current.supervisor), 1);
+        await current.supervisor.stop();
+      }
+      current = launch && {
+        id,
+        supervisor: run("free-model", launch, launch.healthUrl),
+      };
+    }
+    await new Promise((r) => {
+      setTimeout(r, 1000);
+    });
+  }
 }
 
 /** Wait as long as it takes. The supervisor keeps restarting a failed start. */
@@ -167,6 +196,8 @@ async function main() {
     `http://127.0.0.1:${config.autoBackendPort}/api/automation/health`,
   );
 
+  void followLocalModel();
+
   const previewUrl = `http://127.0.0.1:${config.ingressPort}/`;
   run(
     "preview",
@@ -186,7 +217,10 @@ async function main() {
       ],
       cwd: projectRoot,
       // Not an argument: every user of the machine can read arguments in `ps`.
-      env: { SESSION_API_KEY: config.sessionApiKey },
+      env: {
+        SESSION_API_KEY: config.sessionApiKey,
+        EVERCODE_RUNS_LOCAL_MODEL: "1",
+      },
     },
     previewUrl,
   );

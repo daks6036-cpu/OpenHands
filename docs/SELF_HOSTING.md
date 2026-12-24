@@ -194,8 +194,8 @@ npm run serve:real -- --host 127.0.0.1
 This needs Node.js and `uv` from above, and no Docker. Accounts, keys and loops
 are in a SQLite database in `~/.evercode`.
 
-Open `http://localhost:3000`, add a model key on the **Providers** page, press
-**Pick a working model**, then start a loop on the **Agents** page. Nothing asks
+Open `http://localhost:3000`, add a model key on the **Providers** page or press
+**Use the free model**, then start a loop on the **Agents** page. Nothing asks
 for approval.
 
 `serve:real` restarts the agent server, the automation service or the web server
@@ -231,6 +231,9 @@ These environment variables change the limits and defaults:
 | `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the loop goes on    |
 | `EVERCODE_STATE_DIR`                | `~/.evercode` | Accounts, encrypted keys and saved loops     |
 | `EVERCODE_ALLOW_FRAMING`            | off           | `1` lets other sites show the app in a frame |
+| `EVERCODE_LOCAL_MODEL_PORT`         | `18002`       | Port of the free model, on this machine only |
+| `EVERCODE_LOCAL_MODEL_FILE`         | download      | Your own GGUF file for the free model        |
+| `EVERCODE_LLAMA_SERVER`             | download      | Your own `llama-server` for the free model   |
 
 > [!WARNING]
 > `serve:real` gives its API key to every visitor, and the agent runs commands
@@ -238,6 +241,29 @@ These environment variables change the limits and defaults:
 > Keep `--host 127.0.0.1` and use an SSH tunnel, or put a sign-in in front of it.
 > The nginx setup in step 4 does not add one, and neither do the accounts below:
 > they separate the data of each person, but they do not guard the agent server.
+
+### Guests and the free model
+
+**Continue as guest** needs no account. A chat still needs a model, and there
+are two ways to get one:
+
+- **A key.** Add it on the **Providers** page. The first working key becomes the
+  model for all chats.
+- **Use the free model**, on the home page and on the **Providers** page. The
+  server downloads [llama.cpp](https://github.com/ggml-org/llama.cpp) and
+  Qwen3.5 4B (Apache-2.0), checks both files against a fixed SHA-256, and runs
+  them itself. Nothing is downloaded before someone presses the button. No text
+  leaves the server.
+
+The free model needs Linux (x64 or arm64) or a Mac with Apple silicon, 4 GB of
+memory and 3 GB of disk space. With 6 GB or more it uses the better version of
+the model. For another system, set `EVERCODE_LLAMA_SERVER`.
+
+It is slow without a fast processor. The agent first reads about 11,000 tokens
+of instructions. On a server with 2 processors and 4 GB of memory, the first
+step of each chat took 7 to 9 minutes, and each later step 30 seconds to 3
+minutes. It is also far less capable than a large paid model: in one test it
+wrote a function with a mistake that its own tests did not find. Check its work.
 
 ### Google and Apple sign-in
 

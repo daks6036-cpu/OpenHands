@@ -252,10 +252,30 @@ export const addProviderKey = (input: {
   model?: string;
   baseUrl?: string;
 }) =>
-  call<{ provider: StoredProvider; health: ProviderHealth }>("/keys", {
-    method: "POST",
-    body: input,
-  });
+  call<{
+    provider: StoredProvider;
+    health: ProviderHealth;
+    /** The key is now the model for chats, because there was none before. */
+    applied: boolean;
+  }>("/keys", { method: "POST", body: input });
+
+/** The free model that runs on this server and needs no API key. */
+export interface FreeModelStatus {
+  available: boolean;
+  /** Why it is not available, in plain words. */
+  reason: string | null;
+  state: "off" | "downloading" | "starting" | "ready" | "failed";
+  error: string | null;
+  /** 0 when the server has its own files and downloads nothing. */
+  totalBytes: number;
+  receivedBytes: number;
+}
+
+export const getFreeModel = () => call<FreeModelStatus | null>("/local-model");
+
+/** Install it in the background and make it the model for chats. */
+export const installFreeModel = () =>
+  call<FreeModelStatus>("/local-model", { method: "POST" });
 
 export const deleteProviderKey = (id: string) =>
   call<{ removed: boolean }>(`/keys/${encodeURIComponent(id)}`, {

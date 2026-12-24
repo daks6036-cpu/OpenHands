@@ -164,6 +164,7 @@ export function SidebarRailBody({
         >
           <div
             className={cn(
+              !collapsed && "flex min-w-0 items-center",
               collapsed &&
                 showCollapseToggle &&
                 "flex h-full w-full items-center justify-start pl-2.5 transition-opacity duration-150",

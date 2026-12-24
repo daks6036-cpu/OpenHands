@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter } from "react-router";
@@ -37,9 +38,11 @@ function comeBack(...answers: Record<string, unknown>[]) {
 
 const open = () =>
   render(
-    <MemoryRouter initialEntries={["/login"]}>
-      <LoginPage />
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/login"]}>
+        <LoginPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 
 describe("Google and Apple on the login page", () => {

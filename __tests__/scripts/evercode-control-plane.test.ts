@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentModel,
   AI_AGENT_CONNECTORS,
   PROVIDER_CATALOG,
   SWARM_PRESETS,
@@ -59,6 +60,29 @@ describe("evercode control plane", () => {
     }
     const claude = AI_AGENT_CONNECTORS.find((entry) => entry.id === "claude-code");
     expect(claude?.server).toMatchObject({ command: "claude", args: ["mcp", "serve"] });
+  });
+
+  // Checked against LiteLLM: with these names it sends the model name of the
+  // provider to the address of the provider.
+  it.each([
+    ["openai", "gpt-4.1", "openai/gpt-4.1"],
+    ["gemini", "gemini-2.5-pro", "gemini/gemini-2.5-pro"],
+    ["groq", "openai/gpt-oss-120b", "groq/openai/gpt-oss-120b"],
+    ["groq", "groq/llama-3.3-70b-versatile", "groq/llama-3.3-70b-versatile"],
+    [
+      "openrouter",
+      "anthropic/claude-sonnet-4.5",
+      "openrouter/anthropic/claude-sonnet-4.5",
+    ],
+    ["novita", "deepseek/deepseek-v3.1", "novita/deepseek/deepseek-v3.1"],
+    ["fireworks", "accounts/x/models/y", "fireworks_ai/accounts/x/models/y"],
+    ["huggingface", "openai/gpt-oss-120b", "openai/openai/gpt-oss-120b"],
+    ["ollama", "qwen2.5-coder:7b", "openai/qwen2.5-coder:7b"],
+    ["custom", "my-model", "openai/my-model"],
+    ["custom", "openai/my-model", "openai/my-model"],
+    ["github", "", ""],
+  ])("names a model of %s for the agent: %s", (provider, model, expected) => {
+    expect(agentModel({ provider, model })).toBe(expected);
   });
 
   it("adds front matter so an uploaded skill is loaded by the agent", () => {

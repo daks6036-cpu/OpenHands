@@ -1,8 +1,24 @@
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { createProxyServer } from "httpxy";
 
 const DEFAULT_PROXY_TIMEOUT_MS = 120_000;
+/**
+ * Uvicorn closes a connection that was idle for 5 seconds. A request sent on it
+ * at that moment fails with ECONNRESET, so give an idle connection up earlier.
+ * The timeout only ends idle connections, never a slow answer.
+ */
+const IDLE_CONNECTION_MS = 3_000;
+const connectionPool = {
+  keepAlive: true,
+  timeout: IDLE_CONNECTION_MS,
+  maxSockets: 256,
+  maxFreeSockets: 64,
+};
+const upstreamAgents = {
+  "http:": new HttpAgent(connectionPool),
+  "https:": new HttpsAgent(connectionPool),
+};
 const SERVER_INFO_PATH = "/server_info";
 const BENIGN_SOCKET_ERRORS = new Set([
   "ECONNRESET",
@@ -395,7 +411,11 @@ export function createProxyHandlers({
       finish();
     };
 
-    const options = { target, headers };
+    const options = {
+      target,
+      headers,
+      agent: upstreamAgents[URL.parse(target)?.protocol],
+    };
     if (onResponse) {
       responseHandlers.set(req, onResponse);
       options.selfHandleResponse = true;

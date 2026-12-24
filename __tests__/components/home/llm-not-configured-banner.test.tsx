@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LlmNotConfiguredBanner } from "#/components/features/home/llm-not-configured-banner";
@@ -14,6 +15,7 @@ import ProfilesService from "#/api/profiles-service/profiles-service.api";
 import AgentProfilesService from "#/api/agent-profiles-service/agent-profiles-service.api";
 import { MOCK_DEFAULT_USER_SETTINGS } from "#/mocks/handlers";
 import { Settings } from "#/types/settings";
+import { server } from "#/mocks/node";
 import { WebClientConfig } from "#/api/option-service/option.types";
 
 function buildSettings(overrides: Partial<Settings> = {}): Settings {
@@ -239,5 +241,91 @@ describe("LlmNotConfiguredBanner", () => {
 
     // Assert
     expect(navigate).toHaveBeenCalledWith("/settings/llm");
+  });
+
+  it("sets up the free model without a key, and hides once chats can use it", async () => {
+    // Arrange: a server that can run the free model, and is asked to.
+    vi.spyOn(SettingsService, "getSettings").mockResolvedValue(
+      buildSettings({ llm_api_key_set: false }),
+    );
+    const status = {
+      available: true,
+      reason: null,
+      state: "off",
+      error: null,
+      totalBytes: 2e9,
+      receivedBytes: 0,
+    };
+    const answer = () => HttpResponse.json({ ...status });
+    server.use(
+      http.get("*/evercode/api/local-model", answer),
+      http.post("*/evercode/api/local-model", () => {
+        status.state = "downloading";
+        status.receivedBytes = 1e9;
+        return answer();
+      }),
+    );
+    const user = userEvent.setup();
+    renderBanner();
+
+    // Act: start it, then let the server finish.
+    await user.click(await screen.findByTestId("home-free-model-action"));
+    await waitFor(() =>
+      expect(screen.getByTestId("home-free-model-status")).toHaveTextContent(
+        "HOME$FREE_MODEL_DOWNLOADING",
+      ),
+    );
+    expect(screen.getByTestId("home-free-model-action")).toBeDisabled();
+    status.state = "ready";
+    vi.spyOn(ProfilesService, "listProfiles").mockResolvedValue({
+      profiles: [
+        {
+          name: "free-model",
+          model: "openai/qwen3.5-4b",
+          base_url: null,
+          api_key_set: true,
+        },
+      ],
+      active_profile: "free-model",
+    });
+
+    // Assert
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByTestId("home-llm-not-configured-banner"),
+        ).not.toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+  });
+
+  it("does not offer the free model where the server cannot run it", async () => {
+    vi.spyOn(SettingsService, "getSettings").mockResolvedValue(
+      buildSettings({ llm_api_key_set: false }),
+    );
+    const asked = vi.fn();
+    server.use(
+      http.get("*/evercode/api/local-model", () => {
+        asked();
+        return HttpResponse.json({
+          available: false,
+          reason: "It needs 4 GB of memory.",
+          state: "off",
+          error: null,
+          totalBytes: 0,
+          receivedBytes: 0,
+        });
+      }),
+    );
+
+    renderBanner();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+
+    expect(
+      await screen.findByTestId("home-llm-not-configured-action"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("home-free-model-action"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -7,6 +7,7 @@
  * - provider key vault, encrypted at rest with a local master key;
  * - model routing: probe every stored provider, pick the first that answers,
  *   apply it to the Agent Server, and fail over to the next one;
+ * - the free model: install it on this server, so no API key is needed;
  * - MCP connectors: install many at once, enable/disable, test the real
  *   handshake through the Agent Server (`POST /api/mcp/test`);
  * - skills: store an uploaded skill file and list it;
@@ -48,6 +49,11 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inflateRawSync } from "node:zlib";
 
+import {
+  createLocalModel,
+  LOCAL_MODEL_NAME,
+  localModelPort,
+} from "./evercode-local-model.mjs";
 import { createLoopEngine, loopGoalWithHistory } from "./evercode-loops.mjs";
 import { createSignIn, loadSignInConfig } from "./evercode-sign-in.mjs";
 
@@ -109,6 +115,11 @@ const SECURITY_HEADERS = {
   // DNS protection: the browser never prefetches or resolves other hosts.
   "x-dns-prefetch-control": "off",
 };
+
+const FREE_MODEL_ID = "free-model";
+/** A model on a slow computer reads the instructions of the agent for minutes. */
+const LOCAL_MODEL_TIMEOUT_SECONDS = 3600;
+const LOCAL_MODEL_MAX_ANSWER_TOKENS = 4096;
 
 export const PROVIDER_CATALOG = [
   {
@@ -260,6 +271,16 @@ export const PROVIDER_CATALOG = [
     baseUrl: "http://127.0.0.1:8080/v1",
     probe: "openai",
     local: true,
+  },
+  {
+    id: FREE_MODEL_ID,
+    label: "Free model on this server",
+    model: LOCAL_MODEL_NAME,
+    baseUrl: `http://127.0.0.1:${localModelPort()}/v1`,
+    probe: "openai",
+    local: true,
+    // The app installs it (scripts/evercode-local-model.mjs); nobody types a key.
+    managed: true,
   },
   {
     id: "github",
@@ -1075,8 +1096,10 @@ export async function probeProvider({ id, apiKey, baseUrl, model }) {
   }
 }
 
+const probeCacheKey = (provider) => `${currentAccount()}:${provider.id}`;
+
 function probeKey(provider) {
-  const cacheKey = `${currentAccount()}:${provider.id}`;
+  const cacheKey = probeCacheKey(provider);
   const cached = probeCache.get(cacheKey);
   if (cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.promise;
   const promise = open(provider.sealedKey)
@@ -1177,30 +1200,82 @@ async function pickHealthyProvider() {
   return { provider: null, attempts };
 }
 
+/** What LiteLLM calls a provider, where that is not the id in the catalog. */
+const LITELLM_PROVIDERS = {
+  together: "together_ai",
+  fireworks: "fireworks_ai",
+  nvidia: "nvidia_nim",
+  // LiteLLM's own `huggingface` takes another address, so use the general one.
+  huggingface: "openai",
+  custom: "openai",
+};
+
 /**
- * Model name for the Agent Server (litellm). Local and custom servers speak
- * the OpenAI-compatible API, so their models need the `openai/` prefix.
- * Without it litellm rejects the run with "LLM Provider NOT provided".
+ * The model name the Agent Server needs. It gives the name to LiteLLM, which
+ * reads the provider from the part before the first `/`. Without that part a
+ * chat fails with "LLM Provider NOT provided", or goes to another provider:
+ * `gemini-2.5-pro` to Vertex AI, and `anthropic/...` on OpenRouter to Anthropic.
  */
-function agentModel(provider) {
-  const model = provider.model;
-  if (!model) return model;
-  const entry = PROVIDER_CATALOG.find((item) => item.id === provider.provider);
-  if (
-    (entry?.local || entry?.id === "custom") &&
-    !model.startsWith("openai/")
-  ) {
-    return `openai/${model}`;
-  }
-  return model;
+export function agentModel({ provider, model }) {
+  const entry = PROVIDER_CATALOG.find((item) => item.id === provider);
+  if (!model || !entry) return model;
+  const prefix = `${entry.local ? "openai" : (LITELLM_PROVIDERS[provider] ?? provider)}/`;
+  // Someone may type the LiteLLM name. On Hugging Face `openai/` is an owner.
+  if (provider !== "huggingface" && model.startsWith(prefix)) return model;
+  return `${prefix}${model}`;
 }
 
 async function providerLlm(provider) {
+  const entry = PROVIDER_CATALOG.find((item) => item.id === provider.provider);
   return {
     model: agentModel(provider),
     api_key: await open(provider.sealedKey),
     ...(provider.baseUrl ? { base_url: provider.baseUrl } : {}),
+    ...(entry?.local ? { timeout: LOCAL_MODEL_TIMEOUT_SECONDS } : {}),
+    // With these the Agent Server shortens a long chat before it is too long.
+    ...(provider.contextSize
+      ? {
+          max_input_tokens:
+            provider.contextSize - LOCAL_MODEL_MAX_ANSWER_TOKENS,
+          max_output_tokens: LOCAL_MODEL_MAX_ANSWER_TOKENS,
+        }
+      : {}),
   };
+}
+
+/** Seal a key and save it. A key for the same provider and address goes. */
+async function storeProvider({ apiKey, ...fields }) {
+  const state = await loadState();
+  state.providers = state.providers.filter(
+    (provider) =>
+      !(
+        provider.provider === fields.provider &&
+        (provider.baseUrl ?? "") === (fields.baseUrl ?? "")
+      ),
+  );
+  const sealedKey = await seal(apiKey);
+  // Prove the stored copy decrypts before the save is reported as done.
+  let roundTrip = "";
+  try {
+    roundTrip = await open(sealedKey);
+  } catch (cause) {
+    throw new Error(
+      `The vault could not read the new key back: ${cause.message}`,
+    );
+  }
+  if (roundTrip !== apiKey) {
+    throw new Error("The vault wrote the key wrongly. Nothing was saved.");
+  }
+  const record = {
+    id: randomUUID(),
+    ...fields,
+    sealedKey,
+    hint: mask(apiKey),
+    createdAt: new Date().toISOString(),
+  };
+  state.providers.push(record);
+  await saveState(state);
+  return record;
 }
 
 /** Name of the Agent Server model profile that holds a stored key. */
@@ -1221,6 +1296,21 @@ async function applyProvider(backendUrl, sessionKey, provider) {
   await agent(backendUrl, sessionKey, `${profile}/activate`, {
     method: "POST",
   });
+}
+
+/** True when chats have a model: one with a key, or a ChatGPT subscription. */
+async function appHasModel(backendUrl, sessionKey) {
+  const saved = await agent(backendUrl, sessionKey, "/api/profiles");
+  const active = saved?.profiles?.find(
+    (profile) => profile.name === saved.active_profile,
+  );
+  if (!active || active.api_key_set) return Boolean(active);
+  const detail = await agent(
+    backendUrl,
+    sessionKey,
+    `/api/profiles/${encodeURIComponent(active.name)}`,
+  );
+  return detail?.config?.auth_type === "subscription";
 }
 
 /** Take a deleted key out of the app: its profile, and the settings copy. */
@@ -3222,6 +3312,9 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
   ensureDir(ACCOUNTS_DIR);
   const ctx = { backendUrl, sessionKey, projectRoot };
   const signIn = createSignIn(loadSignInConfig(STATE_DIR));
+  const localModel = createLocalModel({
+    supervised: process.env.EVERCODE_RUNS_LOCAL_MODEL === "1",
+  });
 
   async function saveLoops(accountId) {
     const state = await loadState();
@@ -3390,7 +3483,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           }
         : null,
       providers: await providersPayload(),
-      providerCatalog: PROVIDER_CATALOG,
+      providerCatalog: PROVIDER_CATALOG.filter((entry) => !entry.managed),
       skills: state.skills,
       connectors: Object.keys(state.mcpServers ?? {}),
       ratings: ratingSummary(state.ratings),
@@ -3402,14 +3495,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         description: preset.description,
         size: preset.roles.length,
       })),
-      localProviders: PROVIDER_CATALOG.filter((entry) => entry.local).map(
-        (entry) => ({
-          id: entry.id,
-          label: entry.label,
-          model: entry.model,
-          baseUrl: entry.baseUrl,
-        }),
-      ),
+      localProviders: PROVIDER_CATALOG.filter(
+        (entry) => entry.local && !entry.managed,
+      ).map((entry) => ({
+        id: entry.id,
+        label: entry.label,
+        model: entry.model,
+        baseUrl: entry.baseUrl,
+      })),
       limits: {
         maxSwarmWorkers: MAX_SWARM_WORKERS,
         maxLoopWorkers: MAX_LOOP_WORKERS,
@@ -4159,7 +4252,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const body = await readJson(req);
       const providerId = text(body.provider);
       const entry = PROVIDER_CATALOG.find((item) => item.id === providerId);
-      if (!entry) throw new Error("Unknown provider.");
+      if (!entry || entry.managed) throw new Error("Unknown provider.");
       // Cost guard: in free-only mode no paid provider key can be saved.
       if (FREE_ONLY && !entry.local) {
         throw new Error(
@@ -4206,44 +4299,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         });
       }
 
-      const state = await loadState();
-      state.providers = state.providers.filter(
-        (provider) =>
-          !(
-            provider.provider === entry.id &&
-            (provider.baseUrl ?? "") === (baseUrl ?? "")
-          ),
-      );
-      const sealedKey = await seal(apiKey);
-      // Prove the stored copy decrypts before the save is reported as done.
-      let roundTrip = "";
-      try {
-        roundTrip = await open(sealedKey);
-      } catch (cause) {
-        throw new Error(
-          `The vault could not read the new key back: ${cause.message}`,
-        );
-      }
-      if (roundTrip !== apiKey) {
-        throw new Error("The vault wrote the key wrongly. Nothing was saved.");
-      }
-      const record = {
-        id: randomUUID(),
+      const record = await storeProvider({
         provider: entry.id,
         label: text(body.label) || entry.label,
-        model,
-        baseUrl,
-        sealedKey,
-        hint: mask(apiKey),
-        createdAt: new Date().toISOString(),
-      };
-      state.providers.push(record);
-      if (entry.id === "github") {
         // GitHub is a token, not a model provider: keep it out of routing.
-        record.model = "";
-      }
-      await saveState(state);
-      probeCache.delete(record.id);
+        model: entry.id === "github" ? "" : model,
+        baseUrl,
+        apiKey,
+      });
       await appendActivity({
         kind: "key",
         title: `${record.label} key saved`,
@@ -4252,7 +4315,25 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
           : `Saved, but the check failed: ${health.detail}`,
         status: health.ok ? "ok" : "failed",
       });
-      json(res, 200, { provider: providerView(record), health });
+      // The first working key is the model for chats right away. A model that
+      // somebody chose already stays.
+      let applied = false;
+      if (health.ok && record.model) {
+        try {
+          if (!(await appHasModel(backendUrl, sessionKey))) {
+            await applyProvider(backendUrl, sessionKey, record);
+            applied = true;
+          }
+        } catch (cause) {
+          await appendActivity({
+            kind: "route",
+            title: `${record.label} is not the model for chats yet`,
+            detail: cause.message,
+            status: "failed",
+          });
+        }
+      }
+      json(res, 200, { provider: providerView(record), health, applied });
       return;
     }
 
@@ -4281,9 +4362,33 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const state = await loadState();
       const provider = state.providers.find((item) => item.id === testMatch[1]);
       if (!provider) throw new Error("That key is gone.");
-      probeCache.delete(provider.id);
+      probeCache.delete(probeCacheKey(provider));
       const health = await probeKey(provider);
       json(res, 200, { health });
+      return;
+    }
+
+    if (pathname === "/evercode/api/local-model" && method === "GET") {
+      json(res, 200, localModel.status());
+      return;
+    }
+
+    if (pathname === "/evercode/api/local-model" && method === "POST") {
+      localModel.install(async ({ apiKey, contextSize }) => {
+        const { id, label, model, baseUrl } = PROVIDER_CATALOG.find(
+          (item) => item.managed,
+        );
+        const fields = { provider: id, label, model, baseUrl, apiKey };
+        const record = await storeProvider({ ...fields, contextSize });
+        await applyProvider(backendUrl, sessionKey, record);
+        await appendActivity({
+          kind: "route",
+          title: `Model selected: ${label}`,
+          detail: model,
+          status: "ok",
+        });
+      });
+      json(res, 200, localModel.status());
       return;
     }
 
