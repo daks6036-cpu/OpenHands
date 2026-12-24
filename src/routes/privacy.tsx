@@ -10,6 +10,7 @@ const SECTIONS = [
     title: "What we store",
     lines: [
       "Your email, display name and the date you confirmed you are 13 or older.",
+      "If you sign in with Google or Apple: the email and name they send us, and a one-way hash of your user ID there. They see that you sign in to this server. We get no access to your Google or Apple account.",
       "A one-way hash of your passphrase. We never store the passphrase itself and cannot recover it.",
       "The API keys you add, sealed with AES-256-GCM under a key that stays on the server.",
       "Your skills, imported repositories, run history and activity log.",
@@ -73,7 +74,7 @@ export default function PrivacyPage() {
           Privacy policy
         </h1>
         <p className="ec-mono mt-3 text-[11px] uppercase tracking-[0.12em] text-[color:var(--ec-bone-faint)]">
-          Last updated: 19 December 2026
+          Last updated: 23 December 2026
         </p>
         <div className="mt-8 flex flex-col gap-7">
           {SECTIONS.map((section) => (

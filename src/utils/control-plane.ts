@@ -603,16 +603,33 @@ export const guestAccount = (turnstileToken?: string) =>
     body: turnstileToken ? { turnstileToken } : undefined,
   });
 
-export const oauthAccount = (input: {
-  email: string;
-  name?: string;
-  provider: string;
-  deviceKey: string;
-}) =>
-  call<{ account: AccountInfo; token: string }>("/accounts/oauth", {
+export interface SignInAvailability {
+  google: boolean;
+  apple: boolean;
+}
+
+/** Which of Google and Apple are set up on this server. */
+export const getSignInAvailability = () =>
+  call<SignInAvailability>("/accounts/oauth");
+
+export const startOAuth = (provider: keyof SignInAvailability) =>
+  call<{ url: string; browserKey: string }>("/accounts/oauth/start", {
     method: "POST",
-    body: input,
+    body: { provider },
   });
+
+/** Either the session, or the one value that is still missing for it. */
+export type OAuthResult =
+  | { account: AccountInfo; token: string }
+  | { needs: "passphrase" | "totp"; message: string };
+
+export const finishOAuth = (input: {
+  ticket: string;
+  browserKey: string;
+  passphrase?: string;
+  totp?: string;
+}) =>
+  call<OAuthResult>("/accounts/oauth/finish", { method: "POST", body: input });
 
 export const getAccountMe = () =>
   call<{ account: AccountInfo }>("/accounts/me");

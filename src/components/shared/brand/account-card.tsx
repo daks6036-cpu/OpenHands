@@ -58,6 +58,8 @@ export function AccountCard() {
   }, []);
 
   if (!account) return null;
+  // The server asks only these accounts for one.
+  const hasPassphrase = account.provider === "email";
 
   const run = async (work: () => Promise<string>) => {
     setBusy(true);
@@ -236,16 +238,18 @@ export function AccountCard() {
             <div className="mt-2 flex flex-col gap-2">
               <p className="text-xs text-[color:var(--ec-bone-dim)]">
                 This removes your keys, skills, repos and runs from this server.
-                Enter your passphrase to confirm.
+                {hasPassphrase ? "Enter your passphrase to confirm." : null}
               </p>
-              <input
-                className="ec-input"
-                type="password"
-                placeholder="Passphrase"
-                value={passphrase}
-                onChange={(event) => setPassphrase(event.target.value)}
-                data-testid="account-delete-passphrase"
-              />
+              {hasPassphrase ? (
+                <input
+                  className="ec-input"
+                  type="password"
+                  placeholder="Passphrase"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  data-testid="account-delete-passphrase"
+                />
+              ) : null}
               {totpOn ? (
                 <input
                   className="ec-input"

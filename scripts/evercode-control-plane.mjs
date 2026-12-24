@@ -49,6 +49,7 @@ import { DatabaseSync } from "node:sqlite";
 import { inflateRawSync } from "node:zlib";
 
 import { createLoopEngine, loopGoalWithHistory } from "./evercode-loops.mjs";
+import { createSignIn, loadSignInConfig } from "./evercode-sign-in.mjs";
 
 const STATE_VERSION = 1;
 /** Hard cap on real agent runs in one swarm. Each worker is a full run. */
@@ -596,6 +597,10 @@ async function initDb() {
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS identities (
+        identity_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE
+      );
       CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id);
       CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
       CREATE INDEX IF NOT EXISTS accounts_created ON accounts(created_at);
@@ -806,6 +811,39 @@ async function getAccountByEmail(email) {
   return JSON.parse(await openBlob(row.data, row.id));
 }
 
+/** The Google or Apple user behind an account: the provider and its user id. */
+async function identityHashFor({ provider, subject }) {
+  const key = await loadMasterKey();
+  return createHmac("sha256", key)
+    .update(`evercode-identity:${provider}:${subject}`)
+    .digest("hex");
+}
+
+async function getAccountByIdentity(identity) {
+  const db = await openDb();
+  const row = prepared(
+    db,
+    "SELECT account_id FROM identities WHERE identity_hash = ?",
+  ).get(await identityHashFor(identity));
+  return row ? await getAccountById(row.account_id) : null;
+}
+
+async function isLinked(accountId) {
+  const db = await openDb();
+  return Boolean(
+    prepared(db, "SELECT 1 FROM identities WHERE account_id = ?").get(
+      accountId,
+    ),
+  );
+}
+
+async function linkIdentity(identity, accountId) {
+  const db = await openDb();
+  db.prepare(
+    "INSERT INTO identities (identity_hash, account_id) VALUES (?, ?)",
+  ).run(await identityHashFor(identity), accountId);
+}
+
 async function insertAccount(account) {
   const db = await openDb();
   const sealed = await sealBlob(JSON.stringify(account), account.id);
@@ -850,9 +888,14 @@ async function removeSession(tokenHash) {
   db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
 }
 
-async function deleteAccountRow(accountId) {
+async function removeSessions(accountId) {
   const db = await openDb();
   db.prepare("DELETE FROM sessions WHERE account_id = ?").run(accountId);
+}
+
+async function deleteAccountRow(accountId) {
+  const db = await openDb();
+  await removeSessions(accountId);
   db.prepare("DELETE FROM account_state WHERE account_id = ?").run(accountId);
   db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId);
 }
@@ -3178,6 +3221,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
   ensureDir(REPO_DIR);
   ensureDir(ACCOUNTS_DIR);
   const ctx = { backendUrl, sessionKey, projectRoot };
+  const signIn = createSignIn(loadSignInConfig(STATE_DIR));
 
   async function saveLoops(accountId) {
     const state = await loadState();
@@ -3651,6 +3695,39 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       return token;
     };
     const emailRule = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const passphraseMatches = (account, passphrase) => {
+      const expected = Buffer.from(account.passHash, "hex");
+      const given = Buffer.from(
+        hashSecret(passphrase ?? "", account.salt),
+        "hex",
+      );
+      return (
+        expected.length === given.length && timingSafeEqual(expected, given)
+      );
+    };
+    const totpMatches = async (account, code) => {
+      if (!account.totpEnabled) return true;
+      const secret = await open(account.totpSecret).catch(() => "");
+      return verifyTotp(secret, code);
+    };
+    const assertNotLocked = (email) => {
+      const lock = loginFailures.get(email);
+      if (lock && lock.until > now) {
+        const minutes = Math.ceil((lock.until - now) / 60_000);
+        throw new Error(
+          `Too many wrong passphrases. Try again in ${minutes} minute(s).`,
+        );
+      }
+    };
+    const countFailure = (email) => {
+      const current = loginFailures.get(email) ?? { count: 0, until: 0 };
+      current.count += 1;
+      if (current.count >= LOGIN_FAILURE_LIMIT) {
+        current.until = now + LOGIN_LOCK_MS;
+        current.count = 0;
+      }
+      loginFailures.set(email, current);
+    };
 
     // Optional bot check. It runs only when TURNSTILE_SECRET_KEY is set, so
     // local and self-hosted installs keep working without a Cloudflare key.
@@ -3707,7 +3784,7 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         id: randomUUID(),
         email,
         name: (text(body.name) || email.split("@")[0]).slice(0, 80),
-        provider: text(body.provider) || "email",
+        provider: "email",
         salt,
         passHash: hashSecret(passphrase, salt),
         ageConfirmedAt: new Date().toISOString(),
@@ -3725,46 +3802,15 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const passphrase = String(body.passphrase ?? "");
       if (!emailRule.test(email))
         throw new Error("Enter a valid email address.");
-      const lock = loginFailures.get(email);
-      if (lock && lock.until > now) {
-        const minutes = Math.ceil((lock.until - now) / 60_000);
-        throw new Error(
-          `Too many wrong passphrases. Try again in ${minutes} minute(s).`,
-        );
-      }
+      assertNotLocked(email);
       const account = await getAccountByEmail(email);
-      const failed = () => {
-        const current = loginFailures.get(email) ?? { count: 0, until: 0 };
-        current.count += 1;
-        if (current.count >= LOGIN_FAILURE_LIMIT) {
-          current.until = now + LOGIN_LOCK_MS;
-          current.count = 0;
-        }
-        loginFailures.set(email, current);
+      if (!account || !passphraseMatches(account, passphrase)) {
+        countFailure(email);
         // Same answer for a missing account and a wrong passphrase.
         throw new Error("The email or passphrase is wrong.");
-      };
-      if (!account) failed();
-      const expected = Buffer.from(account.passHash, "hex");
-      const given = Buffer.from(hashSecret(passphrase, account.salt), "hex");
-      if (
-        expected.length !== given.length ||
-        !timingSafeEqual(expected, given)
-      ) {
-        failed();
       }
-      if (account.totpEnabled) {
-        let secret = "";
-        try {
-          secret = await open(account.totpSecret);
-        } catch {
-          secret = "";
-        }
-        if (!verifyTotp(secret, body.totp)) {
-          throw new Error(
-            "Enter the 6-digit code from your authenticator app.",
-          );
-        }
+      if (!(await totpMatches(account, body.totp))) {
+        throw new Error("Enter the 6-digit code from your authenticator app.");
       }
       loginFailures.delete(email);
       const token = await issueToken(account);
@@ -3843,34 +3889,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
 
     if (pathname === "/evercode/api/accounts/delete" && method === "POST") {
       const account = await signedInAccount();
-      if (account.provider !== "guest") {
-        const passHash = hashSecret(
-          String(body.passphrase ?? ""),
-          account.salt,
-        );
-        const expected = Buffer.from(account.passHash, "hex");
-        const given = Buffer.from(passHash, "hex");
-        if (
-          expected.length !== given.length ||
-          !timingSafeEqual(expected, given)
-        ) {
-          throw new Error(
-            "The passphrase does not match. Nothing was deleted.",
-          );
-        }
+      const hasPassphrase = !["guest", "google", "apple"].includes(
+        account.provider,
+      );
+      if (hasPassphrase && !passphraseMatches(account, body.passphrase)) {
+        throw new Error("The passphrase does not match. Nothing was deleted.");
       }
-      if (account.totpEnabled) {
-        let secret = "";
-        try {
-          secret = await open(account.totpSecret);
-        } catch {
-          secret = "";
-        }
-        if (!verifyTotp(secret, body.totp)) {
-          throw new Error(
-            "Enter the 6-digit code from your authenticator app.",
-          );
-        }
+      if (!(await totpMatches(account, body.totp))) {
+        throw new Error("Enter the 6-digit code from your authenticator app.");
       }
       await deleteAccountRow(account.id);
       stateCache.delete(account.id);
@@ -3906,36 +3932,96 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       return;
     }
 
-    if (pathname === "/evercode/api/accounts/oauth" && method === "POST") {
-      const email = text(body.email).toLowerCase();
-      const deviceKey = text(body.deviceKey);
-      const provider = text(body.provider) === "apple" ? "apple" : "google";
-      if (!emailRule.test(email))
-        throw new Error("The sign-in provider returned no email.");
-      if (deviceKey.length < 8)
-        throw new Error("This browser could not make a device key.");
-      const deviceHash = hashToken(deviceKey);
-      let account = await getAccountByEmail(email);
-      if (account) {
-        if (account.deviceHash !== deviceHash) {
+    if (pathname === "/evercode/api/accounts/oauth" && method === "GET") {
+      json(res, 200, signIn.available);
+      return;
+    }
+
+    if (
+      pathname === "/evercode/api/accounts/oauth/start" &&
+      method === "POST"
+    ) {
+      json(res, 200, signIn.start(body.provider, req.headers.origin));
+      return;
+    }
+
+    if (
+      pathname === "/evercode/api/accounts/oauth/finish" &&
+      method === "POST"
+    ) {
+      const { identity, keep } = signIn.redeem(body.ticket, body.browserKey);
+      const { email, label, provider } = identity;
+      // The page asks for the missing value and sends the ticket again.
+      const askFor = (needs, message) => {
+        keep();
+        json(res, 200, { needs, message });
+      };
+      let account = await getAccountByIdentity(identity);
+      const isNew = !account;
+      let isTakenOver = false;
+      if (isNew) {
+        if (!identity.emailVerified || !emailRule.test(email)) {
           throw new Error(
-            "An account with this email already exists on this server. Use its own sign-in method.",
+            `${label} did not confirm an email address for this account.`,
           );
         }
-      } else {
-        const salt = randomBytes(16).toString("hex");
-        account = {
-          id: randomUUID(),
-          email,
-          name: text(body.name) || email.split("@")[0],
-          provider,
-          salt,
-          passHash: hashSecret(deviceKey, salt),
-          deviceHash,
-          createdAt: new Date().toISOString(),
-        };
-        await insertAccount(account);
+        account = await getAccountByEmail(email);
       }
+      if (isNew && account) {
+        // An equal email is no proof: passphrase accounts never confirm theirs.
+        if (account.provider === "email") {
+          assertNotLocked(email);
+          if (!passphraseMatches(account, body.passphrase)) {
+            if (body.passphrase) countFailure(email);
+            askFor(
+              "passphrase",
+              `You already have an account for ${email} here. Enter its passphrase once to connect ${label}.`,
+            );
+            return;
+          }
+          loginFailures.delete(email);
+        } else if (
+          account.provider === provider &&
+          !(await isLinked(account.id))
+        ) {
+          // Made before this server checked who the person is.
+          isTakenOver = true;
+        } else {
+          const owner = account.provider === "apple" ? "Apple" : "Google";
+          throw new Error(
+            `The account for ${email} was made with ${owner}. Use "Continue with ${owner}".`,
+          );
+        }
+      }
+      if (account && !(await totpMatches(account, body.totp))) {
+        askFor("totp", "Enter the 6-digit code from your authenticator app.");
+        return;
+      }
+      if (!account || isTakenOver) {
+        // Nobody knows this passphrase, so only the provider opens the account.
+        const salt = randomBytes(16).toString("hex");
+        const passHash = hashSecret(randomBytes(24).toString("hex"), salt);
+        if (account) {
+          delete account.deviceHash;
+          Object.assign(account, { salt, passHash });
+          await updateAccount(account);
+          await removeSessions(account.id);
+        } else {
+          account = {
+            id: randomUUID(),
+            email,
+            name: (identity.name || email.split("@")[0]).slice(0, 80),
+            provider,
+            salt,
+            passHash,
+            // The sign-in buttons say that going on confirms the age.
+            ageConfirmedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          };
+          await insertAccount(account);
+        }
+      }
+      if (isNew) await linkIdentity(identity, account.id);
       const token = await issueToken(account);
       json(res, 200, { account: publicAccount(account), token });
       return;
@@ -4869,6 +4955,28 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
         await accountStore.run(ROOT_ACCOUNT, () =>
           handleRoute(pathname, req, res, url),
         );
+        return true;
+      }
+      // Google and Apple send the browser here, so there is no session key. The
+      // one-time state in the answer protects this route.
+      const callback =
+        /^\/evercode\/api\/accounts\/oauth\/(google|apple)\/callback$/.exec(
+          pathname,
+        );
+      if (callback) {
+        const params =
+          method === "POST"
+            ? new URLSearchParams(await readBody(req, 64 * 1024))
+            : url.searchParams;
+        const ticket = await signIn.callback(
+          callback[1],
+          Object.fromEntries(params),
+        );
+        res.writeHead(303, {
+          location: `/login#sign-in=${ticket}`,
+          "cache-control": "no-store",
+        });
+        res.end();
         return true;
       }
       // Sign-up and sign-in are limited hard per IP address.

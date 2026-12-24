@@ -191,6 +191,9 @@ npm run build
 npm run serve:real -- --host 127.0.0.1
 ```
 
+This needs Node.js and `uv` from above, and no Docker. Accounts, keys and loops
+are in a SQLite database in `~/.evercode`.
+
 Open `http://localhost:3000`, add a model key on the **Providers** page, press
 **Pick a working model**, then start a loop on the **Agents** page. Nothing asks
 for approval.
@@ -233,7 +236,63 @@ These environment variables change the limits and defaults:
 > `serve:real` gives its API key to every visitor, and the agent runs commands
 > without asking. Anyone who can open the port can run commands on the machine.
 > Keep `--host 127.0.0.1` and use an SSH tunnel, or put a sign-in in front of it.
-> The nginx setup in step 4 does not add one.
+> The nginx setup in step 4 does not add one, and neither do the accounts below:
+> they separate the data of each person, but they do not guard the agent server.
+
+### Google and Apple sign-in
+
+The **Continue with Google** and **Continue with Apple** buttons of `serve:real`
+work after you register the app at each provider and give the server the result.
+Your server needs to reach the provider. The provider never connects to your
+server, so it can stay private.
+
+|                       | Google                                          | Apple                          |
+| --------------------- | ----------------------------------------------- | ------------------------------ |
+| Address of the app    | `https://` with a domain, or `http://localhost` | `https://` with a domain only  |
+| Account that you need | Google Cloud (free)                             | Apple Developer Program (paid) |
+
+**Google**
+
+1. In the [Google Auth Platform](https://console.developers.google.com/auth/clients),
+   create a client of the type **Web application**.
+2. Add this authorized redirect URI, with the address that you open in the browser:
+   `http://localhost:3000/evercode/api/accounts/oauth/google/callback`
+3. On **Audience**, publish the app or add yourself as a test user.
+
+**Apple**
+
+1. In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources),
+   create an **App ID** with _Sign in with Apple_ on.
+2. Create a **Services ID** for that App ID. Configure _Sign in with Apple_ with
+   your domain and this return URL:
+   `https://canvas.example.com/evercode/api/accounts/oauth/apple/callback`
+3. Create a **key** with _Sign in with Apple_ on, and download its `.p8` file.
+   Apple lets you download it once.
+
+For the domain and HTTPS, use step 4 with `proxy_pass http://127.0.0.1:3000`.
+
+**The server**
+
+Put the values in `~/.evercode/sign-in.env`. Fill in one provider or both:
+
+```ini
+GOOGLE_CLIENT_ID=...apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=...
+
+# The Services ID, not the App ID.
+APPLE_CLIENT_ID=com.example.canvas.web
+APPLE_TEAM_ID=ABCDE12345
+APPLE_KEY_ID=FGHIJ67890
+# A path, or a file name in this same folder.
+APPLE_PRIVATE_KEY_FILE=AuthKey_FGHIJ67890.p8
+```
+
+```bash
+chmod 600 ~/.evercode/sign-in.env ~/.evercode/*.p8
+```
+
+Restart `serve:real`. The **System check** page (`/system-check`) shows which sign-ins
+are on, and the server log says what is missing. No new build is needed.
 
 ## 4. (Optional) Get a domain and put nginx + Let's Encrypt in front
 

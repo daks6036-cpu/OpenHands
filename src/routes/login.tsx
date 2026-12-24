@@ -17,28 +17,31 @@ import { BRAND, readEnv } from "#/utils/brand";
 import {
   createAccount,
   createGuestSession,
+  createProviderSession,
   GUEST_SERVER_EMAIL,
   createSession,
   getAccountToken,
   getSession,
   getAccount,
-  getDeviceKey,
-  hasVault,
+  hasPassphraseAccount,
   setAccountToken,
   unlockVault,
+  type AuthProvider,
 } from "#/utils/local-vault";
 import {
-  finishGoogleSignIn,
-  getAppleClientId,
-  getGoogleClientId,
-  startGoogleSignIn,
+  finishProviderSignIn,
+  signInCallbackUrl,
+  startProviderSignIn,
+  takeSignInTicket,
+  type SignInProvider,
+  type SignInTicket,
 } from "#/utils/oauth";
 import {
   addProviderKey,
   getControlPlaneState,
+  getSignInAvailability,
   guestAccount,
   loginAccount,
-  oauthAccount,
   registerAccount,
   uploadMcpFile,
   type ControlPlaneState,
@@ -152,9 +155,15 @@ export default function LoginPage() {
   const [ageOk, setAgeOk] = useState(false);
   const [totp, setTotp] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [oauthSetup, setOauthSetup] = useState<"google" | "apple" | null>(null);
+  const [oauthSetup, setOauthSetup] = useState<SignInProvider | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  // A Google or Apple sign-in that still needs a passphrase or a code.
+  const [unfinished, setUnfinished] = useState<{
+    ticket: SignInTicket;
+    needs: "passphrase" | "totp";
+    message: string;
+  } | null>(null);
   const [turnstileToken, setTurnstileToken] = useState("");
   const turnstileBox = useRef<HTMLDivElement | null>(null);
   const turnstileSiteKey = useMemo(() => {
@@ -230,9 +239,7 @@ export default function LoginPage() {
   const [customArgs, setCustomArgs] = useState("");
   const [customUrl, setCustomUrl] = useState("");
 
-  const googleClientId = useMemo(() => getGoogleClientId(), []);
-  const appleClientId = useMemo(() => getAppleClientId(), []);
-  const returning = useMemo(() => Boolean(getAccount()) || hasVault(), []);
+  const returning = useMemo(() => hasPassphraseAccount(), []);
 
   const loadServer = async () => {
     try {
@@ -255,73 +262,70 @@ export default function LoginPage() {
     if (step === "api-key" || step === "mcp") void loadServer();
   }, [step]);
 
-  useEffect(() => {
-    let cancelled = false;
-    finishGoogleSignIn()
-      .then(async (profile) => {
-        if (cancelled || !profile) return;
-        const account = getAccount() ?? {
-          email: profile.email,
-          name: profile.name,
-          provider: "google" as const,
-          createdAt: new Date().toISOString(),
-        };
-        const result = await oauthAccount({
-          email: profile.email,
-          name: profile.name,
-          provider: "google",
-          deviceKey: getDeviceKey(),
-        });
-        setAccountToken(result.token);
-        createSession({
-          ...account,
-          email: profile.email,
-          name: profile.name,
-          provider: "google",
-        });
-        setStep("api-key");
-      })
-      .catch((cause: unknown) => {
-        if (cancelled) return;
-        setError(
-          cause instanceof Error ? cause.message : "Google sign-in failed.",
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleGoogle = () => {
+  const finishSignIn = async (ticket: SignInTicket) => {
     setError(null);
-    if (!googleClientId) {
-      setOauthSetup("google");
-      return;
-    }
+    setBusy(true);
     try {
-      startGoogleSignIn();
+      const result = await finishProviderSignIn(ticket, {
+        passphrase: passphrase || undefined,
+        totp: totp.trim() || undefined,
+      });
+      if ("needs" in result) {
+        // Asked for the same thing again: the last answer was wrong.
+        if (unfinished?.needs === result.needs) {
+          setError(
+            result.needs === "totp"
+              ? "That code is not valid. Try the next one."
+              : "That passphrase is wrong.",
+          );
+        }
+        setUnfinished({ ticket, ...result });
+        return;
+      }
+      setAccountToken(result.token);
+      createProviderSession({
+        email: result.account.email,
+        name: result.account.name,
+        provider: result.account.provider as AuthProvider,
+        createdAt: result.account.createdAt ?? new Date().toISOString(),
+      });
+      setUnfinished(null);
+      setPassphrase("");
+      setTotp("");
+      setStep("api-key");
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Google sign-in failed.",
+      setUnfinished(null);
+      setProviderError(
+        cause instanceof Error ? cause.message : "The sign-in failed.",
       );
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleApple = () => {
-    setError(null);
-    if (!appleClientId) {
-      setOauthSetup("apple");
-      return;
+  useEffect(() => {
+    const ticket = takeSignInTicket();
+    if (!ticket) return;
+    document.getElementById("accounts")?.scrollIntoView({ block: "start" });
+    void finishSignIn(ticket);
+  }, []);
+
+  const handleProvider = async (id: SignInProvider) => {
+    setProviderError(null);
+    try {
+      const available = await getSignInAvailability();
+      if (available[id]) await startProviderSignIn(id);
+      else setOauthSetup(id);
+    } catch (cause) {
+      setProviderError(
+        cause instanceof Error ? cause.message : "The sign-in failed.",
+      );
     }
-    setNotice(
-      "Apple sign-in is configured. Finish the server-side handshake in your deployment.",
-    );
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
-    setNotice(null);
     const cleanEmail = email.trim().toLowerCase();
     const signingIn = mode === "sign-in" || returning;
     if (!cleanEmail) {
@@ -727,12 +731,73 @@ export default function LoginPage() {
 
               <StepDots step={step} />
 
-              {step === "account" ? (
+              {step === "account" && unfinished ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void finishSignIn(unfinished.ticket);
+                  }}
+                  className="flex flex-col gap-3"
+                  data-testid="login-unfinished"
+                >
+                  <label className="flex flex-col gap-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
+                    {unfinished.message}
+                    {unfinished.needs === "passphrase" ? (
+                      <input
+                        className="ec-input"
+                        type="password"
+                        required
+                        value={passphrase}
+                        onChange={(event) => setPassphrase(event.target.value)}
+                        autoComplete="current-password"
+                      />
+                    ) : (
+                      <input
+                        className="ec-input"
+                        required
+                        value={totp}
+                        onChange={(event) => setTotp(event.target.value)}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        placeholder="6-digit code"
+                      />
+                    )}
+                  </label>
+                  {error ? (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 px-3 py-2 text-xs text-[#ffb4ae]"
+                    >
+                      {error}
+                    </p>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="ec-button ec-button-primary ec-button-block"
+                  >
+                    {busy ? "Working…" : "Continue"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnfinished(null);
+                      setError(null);
+                    }}
+                    className="ec-button ec-button-block"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              ) : null}
+
+              {step === "account" && !unfinished ? (
                 <>
                   <div className="flex flex-col gap-2.5">
                     <button
                       type="button"
-                      onClick={handleGoogle}
+                      onClick={() => void handleProvider("google")}
+                      disabled={busy}
                       className="ec-button ec-button-block bg-[color:var(--ec-bone)] text-[color:var(--ec-ink)] hover:bg-white"
                       data-testid="login-google"
                     >
@@ -741,38 +806,39 @@ export default function LoginPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={handleApple}
+                      onClick={() => void handleProvider("apple")}
+                      disabled={busy}
                       className="ec-button ec-button-block bg-[color:var(--ec-ink-2)]"
                       data-testid="login-apple"
                     >
                       <AppleGlyph />
                       Continue with Apple
                     </button>
-                    {oauthSetup === "google" ? (
+                    {providerError ? (
+                      <p
+                        role="alert"
+                        className="rounded-lg border border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 px-3 py-2 text-xs text-[#ffb4ae]"
+                      >
+                        {providerError}
+                      </p>
+                    ) : null}
+                    {oauthSetup ? (
                       <SetupNote>
-                        Google sign-in needs an OAuth client ID for this host.
-                        Set{" "}
-                        <code className="ec-mono text-[color:var(--ec-bone)]">
-                          VITE_GOOGLE_CLIENT_ID
-                        </code>{" "}
-                        and add{" "}
-                        <code className="ec-mono">
-                          {window.location.origin}/login
-                        </code>{" "}
-                        as an allowed redirect. The email form below works now.
+                        {oauthSetup === "google" ? "Google" : "Apple"} sign-in
+                        is not set up on this server yet. The email form below
+                        works now. If you run this server, follow &ldquo;Google
+                        and Apple sign-in&rdquo; in{" "}
+                        <code className="ec-mono">docs/SELF_HOSTING.md</code>{" "}
+                        and register this address:{" "}
+                        <code className="ec-mono break-all text-[color:var(--ec-bone)]">
+                          {signInCallbackUrl(oauthSetup)}
+                        </code>
                       </SetupNote>
                     ) : null}
-                    {oauthSetup === "apple" ? (
-                      <SetupNote>
-                        Apple sign-in needs a Services ID plus a client secret
-                        signed by your server. Set{" "}
-                        <code className="ec-mono text-[color:var(--ec-bone)]">
-                          VITE_APPLE_CLIENT_ID
-                        </code>{" "}
-                        after that server piece exists. The email form works
-                        now.
-                      </SetupNote>
-                    ) : null}
+                    <p className="text-[11px] leading-relaxed text-[color:var(--ec-bone-faint)]">
+                      Continue with Google or Apple only if you are 13 years old
+                      or older.
+                    </p>
                   </div>
 
                   <div className="my-5 flex items-center gap-3">
@@ -887,11 +953,6 @@ export default function LoginPage() {
                         className="rounded-lg border border-[color:var(--ec-bad)]/40 bg-[color:var(--ec-bad)]/10 px-3 py-2 text-xs text-[#ffb4ae]"
                       >
                         {error}
-                      </p>
-                    ) : null}
-                    {notice ? (
-                      <p className="rounded-lg border border-[color:var(--ec-line)] px-3 py-2 text-xs text-[color:var(--ec-bone-dim)]">
-                        {notice}
                       </p>
                     ) : null}
 

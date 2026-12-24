@@ -16,7 +16,6 @@ const VAULT_STORAGE_KEY = "evercode.vault.v1";
 const SESSION_STORAGE_KEY = "evercode.session.v1";
 const REMEMBERED_ACCOUNT_KEY = "evercode.remembered.v1";
 const ACCOUNT_TOKEN_KEY = "evercode.account-token.v1";
-const DEVICE_KEY = "evercode.device.v1";
 
 /** 30 days: long enough to feel like an app, short enough to re-check. */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -256,6 +255,23 @@ export function getProviderKey(provider: string): string | null {
   return unlockedKeys?.[provider] ?? null;
 }
 
+/**
+ * Session for a Google or Apple sign-in. There is no passphrase, so there is no
+ * local vault either: the provider keys of this account are on the server.
+ */
+export function createProviderSession(account: Account): Session {
+  writeJson(storage(), ACCOUNT_STORAGE_KEY, account);
+  return createSession(account);
+}
+
+/** True when this browser last used an account that opens with a passphrase. */
+export function hasPassphraseAccount(): boolean {
+  const provider = getAccount()?.provider;
+  return provider === "google" || provider === "apple"
+    ? false
+    : provider !== undefined || hasVault();
+}
+
 export function createSession(account: Account): Session {
   const issuedAt = new Date();
   const session: Session = {
@@ -350,22 +366,6 @@ export function setAccountToken(token: string): void {
     else storage()?.removeItem(ACCOUNT_TOKEN_KEY);
   } catch {
     // Storage is blocked; the server call will report that.
-  }
-}
-
-/** A stable key for this browser, used when an OAuth account is first made. */
-export function getDeviceKey(): string {
-  try {
-    const existing = storage()?.getItem(DEVICE_KEY);
-    if (existing && existing.length >= 8) return existing;
-    const next =
-      typeof window.crypto?.randomUUID === "function"
-        ? window.crypto.randomUUID()
-        : `device-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
-    storage()?.setItem(DEVICE_KEY, next);
-    return next;
-  } catch {
-    return `device-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   }
 }
 

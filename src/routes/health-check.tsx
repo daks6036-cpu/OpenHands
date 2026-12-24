@@ -8,7 +8,7 @@ import {
   isVaultUnlocked,
   listStoredProviders,
 } from "#/utils/local-vault";
-import { getGoogleClientId } from "#/utils/oauth";
+import { getSignInAvailability } from "#/utils/control-plane";
 import "#/styles/brand.css";
 
 type CheckStatus = "pass" | "warn" | "fail" | "running";
@@ -143,15 +143,24 @@ export default function HealthCheckPage() {
       status: hasVault() ? (isVaultUnlocked() ? "pass" : "warn") : "warn",
     });
 
-    push({
-      id: "google",
-      group: "app",
-      label: "Google sign-in",
-      detail: getGoogleClientId()
-        ? "A client ID is configured for this host."
-        : "Not configured. Set VITE_GOOGLE_CLIENT_ID to turn it on.",
-      status: getGoogleClientId() ? "pass" : "warn",
-    });
+    const signIn = await getSignInAvailability().catch(() => null);
+    for (const [id, label] of [
+      ["google", "Google sign-in"],
+      ["apple", "Apple sign-in"],
+    ] as const) {
+      const isOn = signIn?.[id] === true;
+      push({
+        id,
+        group: "app",
+        label,
+        detail: isOn
+          ? "Set up on this server."
+          : signIn
+            ? "Not set up. docs/SELF_HOSTING.md shows how to turn it on."
+            : "The server did not say whether it is set up.",
+        status: isOn ? "pass" : "warn",
+      });
+    }
 
     push({
       id: "server",
