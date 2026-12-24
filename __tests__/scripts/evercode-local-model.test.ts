@@ -192,6 +192,9 @@ describe("free model on this server", () => {
     expect(launch.args.join(" ")).not.toContain(launch.env.LLAMA_API_KEY);
     expect(launch.args.join(" ")).toContain("--host 127.0.0.1");
     expect(launch.args.join(" ")).toContain("--cors-origins localhost");
+    // The sampling its makers advise for code. The defaults of the server make
+    // it repeat one line until the answer is cut off.
+    expect(launch.args.join(" ")).toContain("--temp 0.6 --top-p 0.95");
     expect(ready).toHaveBeenCalledWith({
       apiKey: launch.env.LLAMA_API_KEY,
       contextSize: 32768,

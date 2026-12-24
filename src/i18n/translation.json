@@ -48455,23 +48455,23 @@
     "uk": "Над чим агент має працювати вдень і вночі?",
     "id": "Apa yang harus terus dikerjakan agen, siang dan malam?"
   },
-  "HOME$ALWAYS_ON_EVERY": {
-    "en": "Run every",
+  "HOME$ALWAYS_ON_INTERVAL": {
+    "en": "Interval",
     "ja": "実行間隔",
     "zh-CN": "运行间隔",
     "zh-TW": "執行間隔",
     "ko-KR": "실행 간격",
-    "no": "Kjør hver",
-    "ar": "التشغيل كل",
-    "de": "Ausführen alle",
-    "fr": "Exécuter toutes les",
-    "it": "Esegui ogni",
-    "pt": "Executar a cada",
-    "es": "Ejecutar cada",
-    "ca": "Executa cada",
+    "no": "Intervall",
+    "ar": "الفاصل الزمني",
+    "de": "Intervall",
+    "fr": "Intervalle",
+    "it": "Intervallo",
+    "pt": "Intervalo",
+    "es": "Intervalo",
+    "ca": "Interval",
     "tr": "Çalışma aralığı",
-    "uk": "Запускати кожні",
-    "id": "Jalankan setiap"
+    "uk": "Інтервал",
+    "id": "Selang waktu"
   },
   "HOME$ALWAYS_ON_NONSTOP": {
     "en": "Nonstop",

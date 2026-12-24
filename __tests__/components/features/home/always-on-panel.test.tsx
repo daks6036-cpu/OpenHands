@@ -53,7 +53,7 @@ describe("AlwaysOnPanel", () => {
         ...LOOP,
         id: "loop-2",
         running: false,
-        nextRunAt: "2026-12-23T10:30:00.000Z",
+        nextRunAt: new Date(Date.now() + 1_800_000).toISOString(),
         lastConversationId: null,
         lastError: "The model did not answer.",
       },

@@ -204,6 +204,9 @@ function serverArgs({ model, contextSize, port, smallMemory }) {
     ...["--batch-size", "512", "--ubatch-size", batch, "--flash-attn", "on"],
     ...["--cache-type-k", cacheType, "--cache-type-v", cacheType],
     ...["--fit", "off", "--jinja", "--reasoning-budget", "0"],
+    // What its makers advise for code. With the defaults of the server it can
+    // repeat one line until the answer is cut off, and the file is lost.
+    ...["--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0"],
     // Repacked weights are faster, but take the memory twice.
     ...(smallMemory ? ["--no-repack"] : []),
     // No web page may talk to it, and it needs the key.

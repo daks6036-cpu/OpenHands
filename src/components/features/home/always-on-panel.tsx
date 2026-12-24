@@ -27,7 +27,7 @@ function LoopRow({
   onStop: () => void;
 }) {
   const { t, i18n } = useTranslation("openhands");
-  const isWorking = Boolean(loop.running);
+  const isWorking = loop.running || !loop.nextRunAt;
   const nextRun = loop.nextRunAt
     ? new Date(loop.nextRunAt).toLocaleTimeString(i18n.language, {
         hour: "2-digit",
@@ -53,7 +53,7 @@ function LoopRow({
             aria-hidden
             className={cn("home-live-dot", !isWorking && "home-live-dot-idle")}
           />
-          {isWorking || !nextRun
+          {isWorking
             ? t(I18nKey.HOME$ALWAYS_ON_WORKING)
             : t(I18nKey.HOME$ALWAYS_ON_NEXT_RUN, { time: nextRun })}
         </span>

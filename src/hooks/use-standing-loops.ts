@@ -10,6 +10,13 @@ const STANDING_LOOPS_QUERY_KEY = ["standing-loops"];
 
 const NO_LOOPS: StandingLoop[] = [];
 
+/** A run that is due is being started, which takes the server a moment. */
+function withDueRun(loop: StandingLoop): StandingLoop {
+  const isDue =
+    Boolean(loop.nextRunAt) && Date.parse(loop.nextRunAt ?? "") <= Date.now();
+  return { ...loop, running: loop.running || isDue };
+}
+
 /**
  * The 24/7 agents of this account. They run in the server, so the list is
  * polled. `isAvailable` is false where the app runs without the control plane
@@ -22,7 +29,7 @@ export function useStandingLoops() {
     queryFn: async () => {
       const { loops } = await listLoops();
       if (!Array.isArray(loops)) throw new Error("Not a control plane.");
-      return loops;
+      return loops.map(withDueRun);
     },
     retry: false,
     refetchInterval: (query) => {

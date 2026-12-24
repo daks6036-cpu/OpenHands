@@ -14,7 +14,7 @@ export function AlwaysOnIntervalPicker({
   onChange,
 }: AlwaysOnIntervalPickerProps) {
   const { t } = useTranslation("openhands");
-  const label = t(I18nKey.HOME$ALWAYS_ON_EVERY);
+  const label = t(I18nKey.HOME$ALWAYS_ON_INTERVAL);
 
   return (
     <div
