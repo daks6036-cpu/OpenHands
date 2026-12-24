@@ -264,24 +264,15 @@ export function createLoopEngine({
   };
 }
 
-/** What a run is told, including what the run before it left behind. */
+/** The goal, and what the run before this one reported. */
 export function loopGoalWithHistory(loop) {
-  const lines = [loop.goal];
-  if (loop.lastReport) {
-    lines.push(
-      "",
-      "Report from the previous run. Continue from it and do not repeat finished work:",
-      loop.lastReport,
-    );
-  }
-  if (loop.lastRunTimedOut) {
-    // Without this the next run would spend all its time on the same item.
-    lines.push(
-      "",
-      "The last run ran out of time and was stopped. Do not continue the item it worked on. First mark that item as stuck in the list, then do the item after it.",
-    );
-  }
-  return lines.join("\n");
+  if (!loop.lastReport) return loop.goal;
+  return [
+    loop.goal,
+    "",
+    "Report from the previous run. Continue from it and do not repeat finished work:",
+    loop.lastReport,
+  ].join("\n");
 }
 
 /**
@@ -301,7 +292,12 @@ export function loopRunPrompt(loop, folder) {
     "If the work comes from a list, such as a TODO file, mark each item you finished in that file before you stop. The next run starts with the first open item.",
     "If something still fails after three attempts, stop working on it. Mark it as stuck in the list, say in one line what fails, and leave it for a person. The next run goes on with the item after it.",
     "Report what changed, what you checked, and what is still open.",
+    // Last, because small models follow the last instruction best. Without it
+    // the next run would spend all its time on the same item again.
+    loop.lastRunTimedOut
+      ? "\nImportant: the last run ran out of time on the first open item. Do not work on that item again. Your first step: change its [ ] to [stuck] in the list. Your second step: do the open item after it."
+      : null,
   ]
-    .filter((line, index) => line || index > 0)
+    .filter((line, index) => line || (line === "" && index > 0))
     .join("\n");
 }

@@ -300,7 +300,7 @@ describe("loopRunPrompt", () => {
     expect(loopRunPrompt(loop, "/work/app")).not.toContain("out of time");
     expect(
       loopRunPrompt({ ...loop, lastRunTimedOut: true }, "/work/app"),
-    ).toContain("ran out of time");
+    ).toMatch(/ran out of time.*do the open item after it\.$/);
   });
 
   it("tells the agent to tick finished work and to leave stuck work", () => {
