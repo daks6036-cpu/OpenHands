@@ -43,7 +43,7 @@ export function AlwaysOnIntervalPicker({
                 : "border-border text-muted hover:text-contrast",
             )}
           >
-            {option.label}
+            {option.label ?? t(I18nKey.HOME$ALWAYS_ON_NONSTOP)}
           </button>
         );
       })}

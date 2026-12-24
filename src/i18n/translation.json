@@ -48473,6 +48473,24 @@
     "uk": "Запускати кожні",
     "id": "Jalankan setiap"
   },
+  "HOME$ALWAYS_ON_NONSTOP": {
+    "en": "Nonstop",
+    "ja": "ノンストップ",
+    "zh-CN": "不间断",
+    "zh-TW": "不間斷",
+    "ko-KR": "쉬지 않고",
+    "no": "Uten stopp",
+    "ar": "بلا توقف",
+    "de": "Nonstop",
+    "fr": "Sans arrêt",
+    "it": "Senza sosta",
+    "pt": "Sem parar",
+    "es": "Sin parar",
+    "ca": "Sense parar",
+    "tr": "Aralıksız",
+    "uk": "Без зупинки",
+    "id": "Tanpa henti"
+  },
   "HOME$ALWAYS_ON_NOTE": {
     "en": "Runs on the server, also when this tab is closed. It never asks for approval.",
     "ja": "このタブを閉じてもサーバー上で動き続けます。承認は求めません。",
