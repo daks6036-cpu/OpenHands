@@ -184,6 +184,16 @@ describe("evercode loop engine", () => {
     expect(loop.current?.id).toBe("run-2");
   });
 
+  it("remembers that the last run ran out of time until one finishes", async () => {
+    const t = setup({ runTimeoutMs: 60 * MINUTE });
+    const loop = t.add();
+    await minutes(61);
+    expect(t.saved()[0]).toMatchObject({ lastRunTimedOut: true });
+    t.outcomes.set("run-2", { state: "done", report: "Item 2 is done." });
+    await minutes(1);
+    expect(loop.lastRunTimedOut).toBe(false);
+  });
+
   it("treats an unreachable server as a run that is still going", async () => {
     const t = setup();
     const loop = t.add();
@@ -264,21 +274,37 @@ describe("loopRunPrompt", () => {
   const loop = { goal: "Finish TODO.md", repo: null, branch: null };
 
   it("carries the goal and the report of the run before it", () => {
-    const prompt = loopRunPrompt({ ...loop, lastReport: "Item 1 is done." });
+    const prompt = loopRunPrompt(
+      { ...loop, lastReport: "Item 1 is done." },
+      "/work/app",
+    );
     expect(prompt).toMatch(/^Standing goal: Finish TODO\.md\n/);
     expect(prompt).toContain("Item 1 is done.");
   });
 
   it("names the repository and its branch first", () => {
     const project = { ...loop, repo: "me/app" };
-    expect(loopRunPrompt(project)).toMatch(/^Repository: me\/app\.\n/);
-    expect(loopRunPrompt({ ...project, branch: "dev" })).toMatch(
+    expect(loopRunPrompt(project, "/work/app")).toMatch(
+      /^Repository: me\/app\.\n/,
+    );
+    expect(loopRunPrompt({ ...project, branch: "dev" }, "/work/app")).toMatch(
       /^Repository: me\/app \(branch dev\)\.\n/,
     );
   });
 
+  it("names the folder, which a summary of a long run can lose", () => {
+    expect(loopRunPrompt(loop, "/work/app")).toContain("\nFolder: /work/app\n");
+  });
+
+  it("tells the next run to leave the work that ran out of time", () => {
+    expect(loopRunPrompt(loop, "/work/app")).not.toContain("out of time");
+    expect(
+      loopRunPrompt({ ...loop, lastRunTimedOut: true }, "/work/app"),
+    ).toContain("ran out of time");
+  });
+
   it("tells the agent to tick finished work and to leave stuck work", () => {
-    const prompt = loopRunPrompt(loop);
+    const prompt = loopRunPrompt(loop, "/work/app");
     expect(prompt).toContain("mark each item you finished");
     expect(prompt).toContain("after three attempts");
   });

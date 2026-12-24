@@ -195,8 +195,8 @@ This needs Node.js and `uv` from above, and no Docker. Accounts, keys and loops
 are in a SQLite database in `~/.evercode`.
 
 Open `http://localhost:3000`, add a model key on the **Providers** page or press
-**Use the free model**, then start a loop on the **Agents** page. Nothing asks
-for approval.
+**Use the free model**. On the home page choose **24/7**, pick a workspace, type
+the goal and send it. Nothing asks for approval.
 
 `serve:real` restarts the agent server, the automation service or the web server
 when one exits or stops answering. Loops are saved, continue after a restart, and
@@ -228,7 +228,7 @@ These environment variables change the limits and defaults:
 | Variable                            | Default       | Meaning                                      |
 | ----------------------------------- | ------------- | -------------------------------------------- |
 | `EVERCODE_LOOP_RUNS_PER_DAY`        | `200`         | Runs per loop and UTC day                    |
-| `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the loop goes on    |
+| `EVERCODE_LOOP_RUN_TIMEOUT_MINUTES` | `120`         | A longer run is stopped; the next skips it   |
 | `EVERCODE_STATE_DIR`                | `~/.evercode` | Accounts, encrypted keys and saved loops     |
 | `EVERCODE_ALLOW_FRAMING`            | off           | `1` lets other sites show the app in a frame |
 | `EVERCODE_LOCAL_MODEL_PORT`         | `18002`       | Port of the free model, on this machine only |

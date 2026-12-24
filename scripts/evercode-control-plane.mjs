@@ -2228,7 +2228,7 @@ async function startLoopRun(loop, { backendUrl, sessionKey }) {
   }
 
   const runner = await resolveRunner(backendUrl, sessionKey);
-  const prompt = loopRunPrompt(loop);
+  const prompt = loopRunPrompt(loop, workingDir);
   const created = await agent(backendUrl, sessionKey, "/api/conversations", {
     method: "POST",
     body: {

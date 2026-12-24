@@ -145,6 +145,7 @@ export function createLoopEngine({
       const age = Date.now() - Date.parse(current.startedAt);
       if (age < limits.runTimeoutMs) return;
       await stopRun(current).catch(() => undefined);
+      loop.lastRunTimedOut = true;
       await fail(
         loop,
         `Stopped after ${Math.round(limits.runTimeoutMs / MINUTE_MS)} minutes without a result.`,
@@ -152,6 +153,7 @@ export function createLoopEngine({
       );
       return;
     }
+    loop.lastRunTimedOut = false;
     if (outcome.state === "failed") {
       await fail(loop, outcome.report, { started: true });
       return;
@@ -216,6 +218,7 @@ export function createLoopEngine({
       lastConversationId: null,
       lastError: null,
       lastReport: null,
+      lastRunTimedOut: false,
       current: null,
       ...saved,
       accountId,
@@ -261,15 +264,24 @@ export function createLoopEngine({
   };
 }
 
-/** What a run is told, including what the run before it reported. */
+/** What a run is told, including what the run before it left behind. */
 export function loopGoalWithHistory(loop) {
-  if (!loop.lastReport) return loop.goal;
-  return [
-    loop.goal,
-    "",
-    "Report from the previous run. Continue from it and do not repeat finished work:",
-    loop.lastReport,
-  ].join("\n");
+  const lines = [loop.goal];
+  if (loop.lastReport) {
+    lines.push(
+      "",
+      "Report from the previous run. Continue from it and do not repeat finished work:",
+      loop.lastReport,
+    );
+  }
+  if (loop.lastRunTimedOut) {
+    // Without this the next run would spend all its time on the same item.
+    lines.push(
+      "",
+      "The last run ran out of time and was stopped. Do not continue the item it worked on. First mark that item as stuck in the list, then do the item after it.",
+    );
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -277,12 +289,13 @@ export function loopGoalWithHistory(loop) {
  * it also says what a person would have said on the way: check the work, tick
  * it off, and do not let one hard item stop everything that comes after it.
  */
-export function loopRunPrompt(loop) {
+export function loopRunPrompt(loop, folder) {
   const branch = loop.branch ? ` (branch ${loop.branch})` : "";
   return [
     loop.repo ? `Repository: ${loop.repo}${branch}.` : "",
     `Standing goal: ${loopGoalWithHistory(loop)}`,
     "",
+    `Folder: ${folder}`,
     "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
     "Nobody watches this run, so check your own work: run the code and its tests, and fix what fails before you stop.",
     "If the work comes from a list, such as a TODO file, mark each item you finished in that file before you stop. The next run starts with the first open item.",
