@@ -5,6 +5,7 @@ import { openhandsNeo } from "./openhands-neo";
 import { lightPlus } from "./light-plus";
 import { solarizedLight } from "./solarized-light";
 import { paper } from "./paper";
+import { smartoai } from "./smartoai";
 
 /**
  * The theme registry.
@@ -13,6 +14,7 @@ import { paper } from "./paper";
  * add its key to `ColorThemeKey` in `../types.ts`, and register it below.
  */
 export const COLOR_THEMES: Record<ColorThemeKey, ColorThemeDefinition> = {
+  smartoai,
   "openhands-deepsea": openhandsDeepsea,
   "openhands-neutral": openhandsNeutral,
   "openhands-neo": openhandsNeo,
@@ -21,7 +23,7 @@ export const COLOR_THEMES: Record<ColorThemeKey, ColorThemeDefinition> = {
   paper,
 };
 
-export const DEFAULT_COLOR_THEME: ColorThemeKey = "openhands-neutral";
+export const DEFAULT_COLOR_THEME: ColorThemeKey = "smartoai";
 
 export const AVAILABLE_COLOR_THEMES = Object.entries(COLOR_THEMES).map(
   ([key, def]) => ({ key: key as ColorThemeKey, label: def.label }),

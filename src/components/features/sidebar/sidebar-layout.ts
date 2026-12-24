@@ -20,7 +20,7 @@ export function sidebarHeaderRowClassName(collapsed: boolean): string {
 }
 
 export const SIDEBAR_ROW_INTERACTIVE_CLASS = {
-  active: "bg-tertiary text-contrast font-normal",
+  active: "bg-interactive-active text-contrast font-medium [&_svg]:text-logo",
   idle: "text-muted hover:text-contrast hover:bg-surface-raised",
 } as const;
 
@@ -37,12 +37,13 @@ export function sidebarNavRowClassName(options?: {
 }): string {
   const { indent = false, collapsed = false } = options ?? {};
   return cn(
-    "flex h-9 min-h-9 min-w-0 items-center rounded-md",
+    "flex min-w-0 items-center rounded-md",
     navInteractiveTransitionClassName,
     "text-sm leading-5 w-full",
     collapsed
-      ? "group gap-0 px-0 overflow-visible bg-transparent hover:bg-transparent"
-      : "gap-2 px-2.5 overflow-hidden",
+      ? "group h-9 min-h-9 gap-0 px-0 overflow-visible bg-transparent hover:bg-transparent"
+      : // Taller rows in the phone drawer, where a thumb taps them.
+        "h-8 min-h-8 max-md:h-10 max-md:min-h-10 gap-2 px-2.5 overflow-hidden",
     indent && !collapsed && "pl-7",
   );
 }
@@ -51,7 +52,9 @@ export function sidebarCollapsedIconBgClassName(active: boolean): string {
   return cn(
     "pointer-events-none absolute inset-0 z-0 rounded-md",
     navInteractiveTransitionClassName,
-    active ? "bg-tertiary" : "bg-transparent group-hover:bg-surface-raised",
+    active
+      ? "bg-interactive-active"
+      : "bg-transparent group-hover:bg-surface-raised",
   );
 }
 
@@ -61,9 +64,7 @@ export function sidebarCollapsedIconGlyphClassName(active: boolean): string {
     // Full width inside the 36px-tall slot; `pl-2.5` aligns with expanded `px-2.5` rows.
     // Do not set a narrow `w-4.5` here — with horizontal padding it shrinks the glyph.
     "relative z-1 flex h-full w-full items-center justify-start pl-2.5 [&_svg]:shrink-0",
-    active
-      ? "text-contrast font-normal"
-      : "text-muted group-hover:text-contrast",
+    active ? "text-logo font-normal" : "text-muted group-hover:text-contrast",
   );
 }
 

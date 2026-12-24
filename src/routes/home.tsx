@@ -1,8 +1,9 @@
 import { PrefetchPageLinks, useLocation } from "react-router";
 import { FeedbackButton } from "#/components/features/feedback/feedback-button";
 import { HomeChatLauncher } from "#/components/features/home/home-chat-launcher";
-import { HomeCommandCenter } from "#/components/features/home/home-command-center";
 import { LlmNotConfiguredBanner } from "#/components/features/home/llm-not-configured-banner";
+import { RatingSummaryBlock } from "#/components/features/home/rating-summary";
+import { FoundationCredit } from "#/components/shared/brand/attribution";
 import {
   isOnboardingPreviewActive,
   OnboardingHost,
@@ -17,7 +18,7 @@ function HomeScreen() {
   return (
     <div
       data-testid="home-screen"
-      className="custom-scrollbar-always h-full overflow-y-auto rounded-xl bg-transparent px-4 md:px-0 lg:px-10.5"
+      className="custom-scrollbar-always home-ambient h-full overflow-y-auto px-4 md:px-0 lg:px-10.5"
     >
       <div className="hidden justify-end pt-3 md:flex">
         <FeedbackButton />
@@ -28,7 +29,10 @@ function HomeScreen() {
 
       <HomeChatLauncher />
 
-      <HomeCommandCenter />
+      <footer className="mx-auto flex w-full max-w-200 flex-col gap-4 pb-10 md:px-4">
+        <RatingSummaryBlock compact />
+        <FoundationCredit compact />
+      </footer>
 
       {!isPreview ? <OnboardingHost /> : null}
     </div>

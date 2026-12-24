@@ -24,6 +24,8 @@ import { setPendingTaskAttachments } from "#/stores/pending-task-attachments-sto
 import { enqueueHomeTaskPendingMessage } from "#/utils/enqueue-home-task-pending-message";
 import { sendMessageWithAttachments } from "#/utils/send-message-with-attachments";
 import { useNavigation } from "#/context/navigation-context";
+import { ALWAYS_ON_DEFAULT_INTERVAL } from "#/constants/always-on";
+import { useStandingLoops } from "#/hooks/use-standing-loops";
 import { useIsCreatingConversation } from "#/hooks/use-is-creating-conversation";
 import { useRememberedRepositorySelection } from "#/hooks/use-remembered-repository-selection";
 import { LocalWorkspace } from "#/types/workspace";
@@ -31,6 +33,7 @@ import { I18nKey } from "#/i18n/declaration";
 import { cn } from "#/utils/utils";
 import {
   displayErrorToast,
+  displaySuccessToast,
   TOAST_OPTIONS,
 } from "#/utils/custom-toast-handlers";
 import { getApiErrorMessage } from "#/utils/api-error-message";
@@ -53,6 +56,8 @@ import { useHomeRecommendedAutomationsDismissed } from "./use-home-recommended-a
 import { writeHomeRecommendedAutomationsDismissed } from "./home-recommended-automations-storage";
 import { PinnedAutomationsDashboard } from "./featured-automations/pinned-automations-dashboard";
 import { RunningAutomationsList } from "./featured-automations/running-automations-list";
+import { AlwaysOnPanel } from "./always-on-panel";
+import { AlwaysOnIntervalPicker } from "./always-on-interval-picker";
 import { HomeHeaderTitle } from "./home-header/home-header-title";
 import {
   HomeLauncherModeToggle,
@@ -67,6 +72,12 @@ import { HomeGitControlBarPreview } from "./home-git-control-bar-preview";
 const CREATING_TOAST_DELAY_MS = 600;
 // Once shown, how long it stays up at least, so it never flashes.
 const CREATING_TOAST_MIN_VISIBLE_MS = 700;
+
+const PLACEHOLDER_BY_MODE: Record<HomeLauncherMode, I18nKey> = {
+  code: I18nKey.SUGGESTIONS$WHAT_TO_BUILD,
+  automate: I18nKey.HOME$AUTOMATE_PROMPT_PLACEHOLDER,
+  "always-on": I18nKey.HOME$ALWAYS_ON_PLACEHOLDER,
+};
 
 export function HomeChatLauncher() {
   const { t } = useTranslation("openhands");
@@ -112,6 +123,12 @@ export function HomeChatLauncher() {
   const [launcherMode, setLauncherMode] = useState<HomeLauncherMode>("code");
   const displayedLauncherMode = launcherMode;
   const isAutomateMode = launcherMode === "automate";
+  const isAlwaysOnMode = launcherMode === "always-on";
+  const alwaysOn = useStandingLoops();
+  const [alwaysOnInterval, setAlwaysOnInterval] = useState<number>(
+    ALWAYS_ON_DEFAULT_INTERVAL,
+  );
+  const composerRef = useRef<HTMLDivElement>(null);
   const handleLauncherModeChange = setLauncherMode;
   const isMountedRef = useRef(true);
 
@@ -174,6 +191,26 @@ export function HomeChatLauncher() {
 
   const hasSelection = isLocal ? !!pendingWorkspace : !!repositorySelection;
 
+  const startAlwaysOnAgent = async (message: string) => {
+    if (images.length > 0 || files.length > 0) {
+      displayErrorToast(t(I18nKey.HOME$ALWAYS_ON_TEXT_ONLY));
+      restoreMessageToInputIfEmpty(message);
+      return;
+    }
+    try {
+      await alwaysOn.start({
+        goal: message.trim(),
+        intervalMinutes: alwaysOnInterval,
+        folder: pendingWorkspace?.path,
+        runNow: true,
+      });
+      displaySuccessToast(t(I18nKey.HOME$ALWAYS_ON_STARTED));
+    } catch (cause) {
+      displayErrorToast(getApiErrorMessage(cause, t(I18nKey.ERROR$GENERIC)));
+      restoreMessageToInputIfEmpty(message);
+    }
+  };
+
   const handleSubmit = (message: string) => {
     const trimmed = message.trim();
     const hasAttachments = images.length > 0 || files.length > 0;
@@ -184,6 +221,11 @@ export function HomeChatLauncher() {
     // create a conversation that can't run (it would fail with a cryptic
     // API-key error on the first turn).
     if (llmBlocked) return;
+
+    if (isAlwaysOnMode) {
+      if (!alwaysOn.isStarting) void startAlwaysOnAgent(message);
+      return;
+    }
 
     launchInFlight.current = true;
     const ownsLaunch = () =>
@@ -507,11 +549,13 @@ export function HomeChatLauncher() {
           <HomeLauncherModeToggle
             mode={displayedLauncherMode}
             onChange={handleLauncherModeChange}
+            showAlwaysOn={alwaysOn.isAvailable && isLocal}
           />
         </div>
 
         <div
-          className="w-full"
+          ref={composerRef}
+          className="home-composer w-full"
           onKeyDownCapture={(event) => {
             // The text field ignores Enter while sending is off, so say why.
             if (
@@ -531,11 +575,7 @@ export function HomeChatLauncher() {
             onSubmit={handleSubmitWithModelGuard}
             onFilesPaste={handleUpload}
             disabled={isCreating || llmBlocked || !!activeLaunch}
-            placeholder={
-              isAutomateMode
-                ? t(I18nKey.HOME$AUTOMATE_PROMPT_PLACEHOLDER)
-                : t(I18nKey.SUGGESTIONS$WHAT_TO_BUILD)
-            }
+            placeholder={t(PLACEHOLDER_BY_MODE[launcherMode])}
           />
         </div>
 
@@ -570,7 +610,7 @@ export function HomeChatLauncher() {
           data-testid="home-composer-actions"
           aria-disabled={isAutomateMode}
           className={cn(
-            "flex items-center justify-start gap-2",
+            "flex flex-wrap items-center justify-start gap-2",
             activeLaunch && "hidden",
             isAutomateMode && "pointer-events-none opacity-40",
           )}
@@ -582,7 +622,8 @@ export function HomeChatLauncher() {
               branch={repositorySelection?.branch}
               provider={repositorySelection?.provider}
               workspaceMode={effectiveWorkspaceMode}
-              workspaceModes={workspaceModes}
+              // A 24/7 agent works in the folder itself, run after run.
+              workspaceModes={isAlwaysOnMode ? [] : workspaceModes}
               backendKind={backend.kind}
               onRepoClick={() => setIsDialogOpen(true)}
               onClear={
@@ -604,7 +645,10 @@ export function HomeChatLauncher() {
               disabledTooltip={workspacesUnsupportedMessage}
             />
           )}
-          {isLocal && !hasSelection && workspaceModes.length > 0 ? (
+          {isLocal &&
+          !hasSelection &&
+          !isAlwaysOnMode &&
+          workspaceModes.length > 0 ? (
             <WorkspaceModeSelector
               value={effectiveWorkspaceMode}
               options={workspaceModes}
@@ -612,11 +656,18 @@ export function HomeChatLauncher() {
               onChange={setWorkspaceMode}
             />
           ) : null}
-          <PluginPickerTrigger
-            count={selectedPlugins.length}
-            onClick={() => setIsPluginPickerOpen(true)}
-            disabled={isCreating || isAutomateMode}
-          />
+          {isAlwaysOnMode ? (
+            <AlwaysOnIntervalPicker
+              value={alwaysOnInterval}
+              onChange={setAlwaysOnInterval}
+            />
+          ) : (
+            <PluginPickerTrigger
+              count={selectedPlugins.length}
+              onClick={() => setIsPluginPickerOpen(true)}
+              disabled={isCreating || isAutomateMode}
+            />
+          )}
         </div>
 
         <div
@@ -625,6 +676,19 @@ export function HomeChatLauncher() {
             activeLaunch && "hidden",
           )}
         >
+          {alwaysOn.isAvailable && isLocal ? (
+            <AlwaysOnPanel
+              loops={alwaysOn.loops}
+              stoppingId={alwaysOn.stoppingId}
+              onStop={alwaysOn.stop}
+              onStart={() => {
+                setLauncherMode("always-on");
+                composerRef.current
+                  ?.querySelector<HTMLElement>("[contenteditable]")
+                  ?.focus();
+              }}
+            />
+          ) : null}
           {/* @spec HL-002 — Only Home's rail is dismissible; dismissal unmounts it, inset included */}
           {!isRecommendedAutomationsDismissed && (
             <RecommendedAutomationsLauncher

@@ -51,21 +51,21 @@ export function AgentCanvasVersionTile({
         onClick={() => setIsModalOpen(true)}
         aria-label={t(I18nKey.SETTINGS$VERSION_TILE_ARIA_LABEL)}
         className={cn(
-          "flex w-full items-center gap-3 rounded-md border border-border bg-base-secondary px-3 py-2 text-left hover:bg-surface-raised",
+          "flex w-full items-center gap-2 rounded-md border border-border bg-base-secondary px-2.5 py-1 text-left hover:bg-surface-raised",
           className,
         )}
       >
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold leading-5 text-contrast">
+        <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+          <span className="truncate text-xs font-medium leading-5 text-contrast">
             {updateAvailable
               ? t(I18nKey.SETTINGS$VERSION_TILE_NEW_VERSION)
               : t(I18nKey.SETTINGS$VERSION_PRODUCT_NAME)}
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-xs leading-5">
-            <span className="text-muted">
+          <span className="flex shrink-0 items-center gap-1.5 text-xs leading-5 text-muted">
+            <span className="sr-only">
               {t(I18nKey.SETTINGS$APP_UPDATE_VERSION_LABEL)}
             </span>
-            <span className="truncate text-contrast">
+            <span>
               {updateAvailable && latestVersion
                 ? latestVersion
                 : installedVersion}
@@ -74,12 +74,12 @@ export function AgentCanvasVersionTile({
         </span>
         {updateAvailable ? (
           <ArrowUpCircle
-            className="size-5 shrink-0 text-info dark:text-canvas-update"
+            className="size-4 shrink-0 text-info dark:text-canvas-update"
             aria-hidden
           />
         ) : (
           <CheckCircle2
-            className="size-5 shrink-0 text-status-success"
+            className="size-4 shrink-0 text-status-success"
             aria-hidden
           />
         )}

@@ -63,6 +63,8 @@ interface SidebarNavLinkProps {
   pinAction?: SidebarNavLinkPinAction;
   /** Always-visible "+" action; rendered only when the sidebar is expanded. */
   addAction?: SidebarNavLinkAddAction;
+  /** A small mark at the end of the row, for example a live dot. */
+  badge?: React.ReactNode;
 }
 
 export function SidebarNavLink({
@@ -79,6 +81,7 @@ export function SidebarNavLink({
   forceInactive = false,
   pinAction,
   addAction,
+  badge,
 }: SidebarNavLinkProps) {
   const { currentPath } = useNavigation();
   const active =
@@ -129,6 +132,7 @@ export function SidebarNavLink({
         )
       ) : null}
       <span className={sidebarNavLabelClassName(collapsed)}>{label}</span>
+      {!collapsed && badge ? <span className="ml-auto">{badge}</span> : null}
     </NavigationLink>
   );
 

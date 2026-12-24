@@ -32,6 +32,7 @@ async function renderedContrast(
 }
 
 for (const theme of [
+  "smartoai",
   "openhands-neutral",
   "openhands-deepsea",
   "openhands-neo",

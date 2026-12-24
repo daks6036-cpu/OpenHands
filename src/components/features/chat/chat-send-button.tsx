@@ -22,10 +22,10 @@ export function ChatSendButton({
     <button
       type="button"
       className={cn(
-        "flex items-center justify-center rounded-full border border-contrast size-8",
+        "flex items-center justify-center rounded-full border size-8",
         disabled
-          ? "cursor-not-allowed border-muted"
-          : "cursor-pointer hover:bg-contrast/10",
+          ? "cursor-not-allowed border-muted text-muted"
+          : "cursor-pointer border-primary bg-primary text-on-primary hover:opacity-90",
         buttonClassName,
       )}
       data-name="arrow-up-circle-fill"
@@ -42,10 +42,7 @@ export function ChatSendButton({
           aria-hidden
         />
       ) : (
-        <ArrowUp
-          className="w-4 h-4"
-          color={disabled ? "var(--oh-muted)" : "var(--oh-contrast)"}
-        />
+        <ArrowUp className="size-4" />
       )}
     </button>
   );

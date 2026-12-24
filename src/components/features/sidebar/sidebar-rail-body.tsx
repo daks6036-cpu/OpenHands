@@ -2,6 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
+  Blocks,
   Boxes,
   ChevronLeft,
   ChevronRight,
@@ -9,11 +10,14 @@ import {
   GitBranch,
   KeyRound,
   Layers,
+  LogOut,
   Plug,
   Plus,
+  Radio,
   Server,
   Settings,
   ShieldCheck,
+  Sparkles,
   FolderKanban,
 } from "lucide-react";
 import { OpenHandsLogoButton } from "#/components/shared/buttons/openhands-logo-button";
@@ -26,6 +30,7 @@ import {
 } from "#/manifests/automation-interface";
 import { usePinnedHomeRoute } from "#/hooks/use-pinned-home-route";
 import { SidebarCollapsedIconSlot } from "./sidebar-collapsed-icon-slot";
+import { SidebarNavGroup } from "./sidebar-nav-group";
 import { SidebarNavLink } from "./sidebar-nav-link";
 import { I18nKey } from "#/i18n/declaration";
 import { cn } from "#/utils/utils";
@@ -42,6 +47,7 @@ import {
   SIDEBAR_COLLAPSED_LOGO_WRAPPER_CLASS,
   SIDEBAR_ICON_BUTTON_CLASS,
   SIDEBAR_ICON_SLOT_CLASS,
+  SIDEBAR_ROW_INTERACTIVE_CLASS,
   sidebarHeaderRowClassName,
   sidebarNavLabelClassName,
   sidebarNavListClassName,
@@ -49,7 +55,9 @@ import {
 } from "./sidebar-layout";
 import { useCanvasExtensionsRuntime } from "#/components/features/canvas-extensions/canvas-extensions-runtime";
 import { useFactoriesSupported } from "#/hooks/query/use-factories";
+import { ALWAYS_ON_PATH } from "#/constants/always-on";
 import { FACTORIES_PATH } from "#/constants/factories";
+import { useStandingLoops } from "#/hooks/use-standing-loops";
 import { useFactoryContext } from "#/hooks/use-factory-context";
 import { CanvasExtensionIcon } from "#/components/features/canvas-extensions/canvas-extension-icon";
 import type { Backend } from "#/api/backend-registry/types";
@@ -123,6 +131,7 @@ export function SidebarRailBody({
   const automationHealth = useAutomationHealth();
   const automationReady =
     hasAutomationInterface() && automationHealth.data?.status === "ok";
+  const { loops } = useStandingLoops();
   // Setup and detail pages opened from a factory keep Factories selected.
   const inFactoryFlow = useFactoryContext() !== null && isFactoriesSupported;
 
@@ -234,7 +243,14 @@ export function SidebarRailBody({
         ) : null}
       </div>
 
-      <nav className={sidebarNavListClassName(collapsed)}>
+      {/* The rows scroll on a short window, so chats always keep their space. */}
+      <nav
+        className={cn(
+          sidebarNavListClassName(collapsed),
+          "min-h-0 shrink overflow-y-auto",
+          collapsed ? "scrollbar-hide" : "sidebar-nav-fade custom-scrollbar",
+        )}
+      >
         {inProject ? (
           // A project has the sidebar to itself: the app's navigation gives
           // way to one row that leads back out to all projects.
@@ -257,97 +273,157 @@ export function SidebarRailBody({
               collapsed={collapsed}
               icon={<Plus width={ICON_SIZE} height={ICON_SIZE} />}
             />
-            <SidebarNavLink
-              to="/import"
-              label="Import repo"
-              testId="sidebar-import-link"
+            <SidebarNavGroup
+              id="agents"
+              label={t(I18nKey.SIDEBAR$GROUP_AGENTS)}
               collapsed={collapsed}
-              icon={<GitBranch width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            <SidebarNavLink
-              to="/integrations"
-              label="Integrations"
-              testId="sidebar-integrations-link"
-              collapsed={collapsed}
-              icon={<Boxes width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            <SidebarNavLink
-              to="/agents"
-              label="Agent swarm"
-              testId="sidebar-agents-link"
-              collapsed={collapsed}
-              icon={<Layers width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            <SidebarNavLink
-              to="/providers"
-              label="Providers"
-              testId="sidebar-providers-link"
-              collapsed={collapsed}
-              icon={<KeyRound width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            {/* One page for MCP connectors, plugins and skills, each in its own section. */}
-            <SidebarNavLink
-              to="/library"
-              label="MCP & Skills"
-              testId="sidebar-library-link"
-              collapsed={collapsed}
-              forceActive={isExtensionsActive}
-              icon={<Plug width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            {/* The interface manifest owns this entry's label, so an absent
-              manifest leaves the rail without it rather than with host copy. */}
-            {automationReady && (
+            >
               <SidebarNavLink
-                to={automationListPath()}
-                label={getInterfaceCopy().sidebarLabel}
-                testId="sidebar-automations-link"
+                to={ALWAYS_ON_PATH}
+                label={t(I18nKey.SIDEBAR$ALWAYS_ON_AGENT)}
+                testId="sidebar-always-on-link"
                 collapsed={collapsed}
-                forceInactive={inFactoryFlow}
-                icon={<AutomationsIcon width={ICON_SIZE} height={ICON_SIZE} />}
-                pinAction={buildPinAction(
-                  automationListPath(),
-                  "sidebar-pin-home-toggle-automations",
-                )}
+                icon={<Radio width={ICON_SIZE} height={ICON_SIZE} />}
+                badge={
+                  loops.length > 0 ? (
+                    <span
+                      data-testid="sidebar-always-on-live"
+                      className="home-live-dot"
+                    />
+                  ) : null
+                }
               />
-            )}
-            {projectsEnabled && (
               <SidebarNavLink
-                to={PROJECTS_PATH}
-                label={t(I18nKey.PROJECTS$TITLE)}
-                testId="sidebar-projects-link"
+                to="/agents"
+                label="Agent swarm"
+                testId="sidebar-agents-link"
                 collapsed={collapsed}
-                icon={<FolderKanban width={ICON_SIZE} height={ICON_SIZE} />}
-                addAction={{
-                  label: t(I18nKey.PROJECTS$NEW),
-                  testId: "sidebar-new-project",
-                  onClick: () => navigate(NEW_PROJECT_PATH),
-                }}
+                forceInactive={currentPath === ALWAYS_ON_PATH}
+                icon={<Layers width={ICON_SIZE} height={ICON_SIZE} />}
               />
-            )}
-            {automationReady && isFactoriesSupported && (
+              {/* The interface manifest owns this entry's label, so an absent
+                manifest leaves the rail without it rather than with host copy. */}
+              {automationReady && (
+                <SidebarNavLink
+                  to={automationListPath()}
+                  label={getInterfaceCopy().sidebarLabel}
+                  testId="sidebar-automations-link"
+                  collapsed={collapsed}
+                  forceInactive={inFactoryFlow}
+                  icon={
+                    <AutomationsIcon width={ICON_SIZE} height={ICON_SIZE} />
+                  }
+                  pinAction={buildPinAction(
+                    automationListPath(),
+                    "sidebar-pin-home-toggle-automations",
+                  )}
+                />
+              )}
+              {automationReady && isFactoriesSupported && (
+                <SidebarNavLink
+                  to={FACTORIES_PATH}
+                  label={t(I18nKey.FACTORIES$NAV_LABEL)}
+                  testId="sidebar-factories-link"
+                  collapsed={collapsed}
+                  forceActive={inFactoryFlow}
+                  icon={<Factory width={ICON_SIZE} height={ICON_SIZE} />}
+                />
+              )}
+              {projectsEnabled && (
+                <SidebarNavLink
+                  to={PROJECTS_PATH}
+                  label={t(I18nKey.PROJECTS$TITLE)}
+                  testId="sidebar-projects-link"
+                  collapsed={collapsed}
+                  icon={<FolderKanban width={ICON_SIZE} height={ICON_SIZE} />}
+                  addAction={{
+                    label: t(I18nKey.PROJECTS$NEW),
+                    testId: "sidebar-new-project",
+                    onClick: () => navigate(NEW_PROJECT_PATH),
+                  }}
+                />
+              )}
+            </SidebarNavGroup>
+            <SidebarNavGroup
+              id="tools"
+              label={t(I18nKey.SIDEBAR$GROUP_TOOLS)}
+              collapsed={collapsed}
+            >
               <SidebarNavLink
-                to={FACTORIES_PATH}
-                label={t(I18nKey.FACTORIES$NAV_LABEL)}
-                testId="sidebar-factories-link"
+                to="/import"
+                label="Import repo"
+                testId="sidebar-import-link"
                 collapsed={collapsed}
-                forceActive={inFactoryFlow}
-                icon={<Factory width={ICON_SIZE} height={ICON_SIZE} />}
+                icon={<GitBranch width={ICON_SIZE} height={ICON_SIZE} />}
               />
-            )}
-            <SidebarNavLink
-              to="/security"
-              label="Security scan"
-              testId="sidebar-security-link"
+              <SidebarNavLink
+                to="/integrations"
+                label="Integrations"
+                testId="sidebar-integrations-link"
+                collapsed={collapsed}
+                icon={<Boxes width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              {/* One page for MCP connectors, plugins and skills, each in its own section. */}
+              <SidebarNavLink
+                to="/library"
+                label="MCP & Skills"
+                testId="sidebar-library-link"
+                collapsed={collapsed}
+                forceActive={isExtensionsActive}
+                icon={<Blocks width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              <SidebarNavLink
+                to="/skills"
+                label={t(I18nKey.HOME$COMMAND_SKILLS_TITLE)}
+                testId="sidebar-skills-link"
+                collapsed={collapsed}
+                icon={<Sparkles width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              <SidebarNavLink
+                to="/mcp"
+                label={t(I18nKey.HOME$COMMAND_CONNECTORS_TITLE)}
+                testId="sidebar-connectors-link"
+                collapsed={collapsed}
+                icon={<Plug width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+            </SidebarNavGroup>
+            <SidebarNavGroup
+              id="setup"
+              label={t(I18nKey.SIDEBAR$GROUP_SETUP)}
               collapsed={collapsed}
-              icon={<ShieldCheck width={ICON_SIZE} height={ICON_SIZE} />}
-            />
-            <SidebarNavLink
-              to="/system-check"
-              label="System check"
-              testId="sidebar-health-link"
-              collapsed={collapsed}
-              icon={<Activity width={ICON_SIZE} height={ICON_SIZE} />}
-            />
+            >
+              <SidebarNavLink
+                to="/providers"
+                label="Providers"
+                testId="sidebar-providers-link"
+                collapsed={collapsed}
+                icon={<KeyRound width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              <SidebarNavLink
+                to="/security"
+                label="Security scan"
+                testId="sidebar-security-link"
+                collapsed={collapsed}
+                icon={<ShieldCheck width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              <SidebarNavLink
+                to="/system-check"
+                label="System check"
+                testId="sidebar-health-link"
+                collapsed={collapsed}
+                icon={<Activity width={ICON_SIZE} height={ICON_SIZE} />}
+              />
+              {/* A cloud backend has its settings on its own site, behind the
+                gear below; the icon rail has that gear for every backend. */}
+              {!collapsed && !isCloudBackend ? (
+                <SidebarNavLink
+                  to="/settings"
+                  label={t(I18nKey.SIDEBAR$SETTINGS)}
+                  testId="sidebar-settings-link"
+                  icon={<Settings width={ICON_SIZE} height={ICON_SIZE} />}
+                />
+              ) : null}
+            </SidebarNavGroup>
             {canvasExtensionPages.map((page) => (
               <SidebarNavLink
                 key={`${page.extension.name}:${page.contribution.id}`}
@@ -497,19 +573,27 @@ export function SidebarRailBody({
               "-ml-2.5 sidebar-section-bleed-width border-t border-border pt-2 px-2.5",
             )}
           >
+            <AgentCanvasVersionTile hideWhenUpToDate />
             <button
               type="button"
               data-testid="sidebar-sign-out"
-              className="ec-button w-full justify-center bg-transparent"
+              className={cn(
+                sidebarNavRowClassName(),
+                SIDEBAR_ROW_INTERACTIVE_CLASS.idle,
+              )}
               onClick={() => {
                 void logoutAccount().catch(() => undefined);
                 signOut();
                 navigate("/login", { replace: true });
               }}
             >
-              Sign out
+              <span className={SIDEBAR_ICON_SLOT_CLASS}>
+                <LogOut width={ICON_SIZE} height={ICON_SIZE} />
+              </span>
+              <span className={sidebarNavLabelClassName(false)}>
+                {t(I18nKey.BACKEND$DIGITALOCEAN_SIGN_OUT)}
+              </span>
             </button>
-            <AgentCanvasVersionTile hideWhenUpToDate />
             <BackendSelector
               sidebarCollapsed={collapsed}
               openUpward

@@ -51,7 +51,7 @@ export function HomeGitControlBarPreview({
         workspaceName={workspaceName}
         onClick={onRepoClick}
       />
-      {workspace ? (
+      {workspace && workspaceModes.length > 0 ? (
         <WorkspaceModeSelector
           value={workspaceMode}
           options={workspaceModes}

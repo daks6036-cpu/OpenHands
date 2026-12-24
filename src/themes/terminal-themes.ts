@@ -81,7 +81,29 @@ const paper: ITheme = {
   selectionBackground: "rgba(154, 38, 22, 0.18)",
 };
 
+// The status colors of the landing page, for output on its near-black panels.
+const smartoai: ITheme = {
+  black: "#0a0b0a",
+  red: "#ff7a70",
+  green: "#39d98a",
+  yellow: "#ffcc66",
+  blue: "#7fb4ff",
+  magenta: "#e29bff",
+  cyan: "#6fd9c4",
+  white: "#dcdad0",
+  brightBlack: "#8b8e83",
+  brightRed: "#ff9a92",
+  brightGreen: "#d7ff3e",
+  brightYellow: "#ffe08f",
+  brightBlue: "#a9cdff",
+  brightMagenta: "#efc4ff",
+  brightCyan: "#9cebdb",
+  brightWhite: "#f7f5ee",
+  selectionBackground: "rgba(215, 255, 62, 0.25)",
+};
+
 const palettes: Record<ColorThemeKey, ITheme> = {
+  smartoai,
   "openhands-deepsea": dark,
   "openhands-neutral": dark,
   "openhands-neo": dark,

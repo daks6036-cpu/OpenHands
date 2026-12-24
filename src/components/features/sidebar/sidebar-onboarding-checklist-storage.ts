@@ -53,15 +53,16 @@ export function writeSidebarOnboardingChecklistDismissed(
   );
 }
 
+/** Folded until the user opens it: open, it hides the chats on most screens. */
 export function readSidebarOnboardingChecklistMinimized(): boolean {
   if (typeof window === "undefined") {
-    return false;
+    return true;
   }
 
   return (
     window.localStorage.getItem(
       SIDEBAR_ONBOARDING_CHECKLIST_MINIMIZED_STORAGE_KEY,
-    ) === "true"
+    ) !== "false"
   );
 }
 

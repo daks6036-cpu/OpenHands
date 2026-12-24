@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import {
   Activity,
   Bot,
@@ -30,7 +30,11 @@ import {
 } from "#/utils/control-plane";
 import "#/styles/brand.css";
 
-type Tab = "swarm" | "always-on" | "activity";
+const TABS = [
+  ["swarm", "Agent swarm"],
+  ["always-on", "24/7 agent"],
+  ["activity", "What it did"],
+] as const;
 
 const STATUS_TONE: Record<string, string> = {
   running: "text-[color:var(--ec-warn)]",
@@ -49,7 +53,10 @@ function statusTone(status: string) {
 }
 
 export default function AgentsPage() {
-  const [tab, setTab] = useState<Tab>("swarm");
+  const navigate = useNavigate();
+  const params = useParams();
+  // The address holds the tab, so the sidebar can link to it.
+  const tab = TABS.find(([value]) => value === params.tab)?.[0] ?? "swarm";
   const [state, setState] = useState<ControlPlaneState | null>(null);
   const [repos, setRepos] = useState<{ name: string; path: string }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -287,17 +294,13 @@ export default function AgentsPage() {
         ) : null}
 
         <div className="ec-tabs-scroll relative mt-8 flex gap-1 overflow-x-auto border-b border-[color:var(--ec-line)]">
-          {(
-            [
-              ["swarm", "Agent swarm"],
-              ["always-on", "24/7 loops"],
-              ["activity", "What it did"],
-            ] as const
-          ).map(([value, label]) => (
+          {TABS.map(([value, label]) => (
             <button
               key={value}
               type="button"
-              onClick={() => setTab(value)}
+              onClick={() =>
+                navigate(value === "swarm" ? "/agents" : `/agents/${value}`)
+              }
               data-testid={`agents-tab-${value}`}
               className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] transition-colors sm:px-4 sm:text-sm ${
                 tab === value

@@ -187,6 +187,35 @@ describe("evercode loop and swarm runs", () => {
     );
   });
 
+  it("lists the loops of the account", async () => {
+    const { status: code, body } = await call("GET", "/loops");
+    expect(code).toBe(200);
+    expect(body.loops).toEqual((await call("GET", "/state")).body.loops);
+    expect(body.loops[0]).toMatchObject({ goal: "Keep improving" });
+  });
+
+  it("works in the folder it is given, and refuses one that does not exist", async () => {
+    const before = starts.length;
+    const { body } = await call("POST", "/loops", {
+      goal: "Fix the tests",
+      folder: stateDir,
+      runNow: true,
+    });
+    await vi.waitFor(() => expect(starts).toHaveLength(before + 1));
+    expect(starts[before].workspace.working_dir).toBe(stateDir);
+    expect(body.loop.folder).toBe(stateDir);
+    await call("DELETE", `/loops/${body.loop.id}`);
+
+    for (const folder of [join(stateDir, "missing"), "relative/path"]) {
+      const refused = await call("POST", "/loops", { goal: "Fix it", folder });
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(refused.body.message ?? refused.body.error).toMatch(
+        /does not exist/,
+      );
+    }
+    expect((await call("GET", "/loops")).body.loops).toHaveLength(1);
+  });
+
   it("interrupts the running conversation when a loop is stopped", async () => {
     status = "running";
     const loop = await firstLoop();

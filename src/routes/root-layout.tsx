@@ -36,7 +36,6 @@ import { ReactRouterNavigationProvider } from "./react-router-navigation-provide
 import { OnboardingHost } from "#/components/features/onboarding";
 import { RatingPrompt } from "#/components/features/home/rating-prompt";
 import { CookieConsent } from "#/components/shared/cookie-consent";
-import { MobileTabBar } from "#/components/shared/brand/mobile-tab-bar";
 import { isOnboardingPreviewActive } from "#/components/features/onboarding/onboarding-preview";
 import { CanvasExtensionsRuntimeProvider } from "#/components/features/canvas-extensions/canvas-extensions-runtime";
 import { isMacDesktopShell } from "#/utils/desktop-shell";
@@ -242,7 +241,6 @@ function MainAppContent() {
                 <Outlet />
               </div>
             </MobileNavBackgroundContent>
-            {!isConversationRoute ? <MobileTabBar /> : null}
           </div>
           <React.Suspense fallback={null}>
             <EnvironmentSwitchOverlay />

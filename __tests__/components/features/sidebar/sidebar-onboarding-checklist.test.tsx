@@ -105,8 +105,9 @@ describe("SidebarOnboardingChecklist", () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.localStorage.setItem(ONBOARDING_COMPLETED_STORAGE_KEY, "1");
-    window.localStorage.removeItem(
+    window.localStorage.setItem(
       SIDEBAR_ONBOARDING_CHECKLIST_MINIMIZED_STORAGE_KEY,
+      "false",
     );
     window.localStorage.removeItem(
       SIDEBAR_ONBOARDING_CHECKLIST_CUSTOMIZE_EXPLORED_STORAGE_KEY,
@@ -307,6 +308,18 @@ describe("SidebarOnboardingChecklist", () => {
     expect(
       screen.getByText(I18nKey.SIDEBAR$ONBOARDING_CHECKLIST_CONFIGURE_LLM),
     ).toHaveClass("line-through");
+  });
+
+  it("starts folded, so that it does not hide the chats", () => {
+    window.localStorage.removeItem(
+      SIDEBAR_ONBOARDING_CHECKLIST_MINIMIZED_STORAGE_KEY,
+    );
+    renderChecklist();
+
+    expect(screen.getByTestId("sidebar-onboarding-checklist")).toHaveAttribute(
+      "data-minimized",
+      "true",
+    );
   });
 
   it("hides when the welcome onboarding flow is not complete", () => {

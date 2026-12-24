@@ -75,6 +75,12 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--oh-color-logo);
+}
+
 code {
   font-family:
     source-code-pro, Menlo, Monaco, Consolas, "Courier New", monospace;
@@ -183,17 +189,6 @@ code {
    A short setup deck below the home composer: Skills, Connectors and
    Always-on work. The reveal is a real scroll-driven animation
    (animation-timeline: view()) with a static fallback. */
-@keyframes home-scroll-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(28px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @keyframes home-live-pulse {
   70% {
     box-shadow: 0 0 0 8px rgba(52, 211, 153, 0);
@@ -203,80 +198,79 @@ code {
   }
 }
 
-.scroll-reveal {
-  animation: home-scroll-reveal linear both;
-  animation-timeline: view();
-  animation-range: entry 0% entry 55%;
-}
-
-@supports not (animation-timeline: view()) {
-  .scroll-reveal {
-    animation: none;
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .scroll-reveal {
+  .home-live-dot {
     animation: none;
-    opacity: 1;
-    transform: none;
   }
 }
 
-.home-command-center {
+/* The landing page look behind the home page: a faint engineering grid under two
+   soft lights. The lines and the first light follow the active color theme. */
+.home-ambient {
   position: relative;
-  padding-bottom: 3rem;
-  contain: layout style;
+  isolation: isolate;
 }
 
-.home-command-aurora {
+.home-ambient::before {
+  content: "";
   position: absolute;
-  inset: -18% -8% auto;
-  height: 220px;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: min(100%, 46rem);
   pointer-events: none;
-  background:
+  background-image:
     radial-gradient(
-      50% 60% at 26% 40%,
-      rgba(215, 255, 62, 0.1),
+      55% 60% at 12% 0%,
+      color-mix(in srgb, var(--oh-color-logo) 10%, transparent),
       transparent 70%
     ),
     radial-gradient(
-      42% 60% at 78% 18%,
-      rgba(255, 122, 69, 0.07),
+      42% 50% at 100% 6%,
+      color-mix(in srgb, #ff7a45 8%, transparent),
       transparent 70%
+    ),
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--oh-contrast) 4.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--oh-contrast) 4.5%, transparent) 1px,
+      transparent 1px
     );
-  filter: blur(20px);
+  background-size:
+    auto,
+    auto,
+    46px 46px,
+    46px 46px;
+  mask-image: linear-gradient(to bottom, #000 35%, transparent);
 }
 
-.home-command-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  padding: 1rem;
-  overflow: hidden;
-  background-image: linear-gradient(
-    150deg,
-    rgba(255, 255, 255, 0.05),
-    rgba(255, 255, 255, 0.015) 42%,
-    transparent
-  );
-  transition:
-    transform 220ms ease,
-    border-color 220ms ease,
-    box-shadow 220ms ease;
+.home-hero-title {
+  font-size: clamp(2.25rem, 1.4rem + 2.6vw, 3.5rem);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
 }
 
-.home-command-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(215, 255, 62, 0.38);
-  box-shadow: 0 14px 34px -18px rgba(215, 255, 62, 0.35);
+.home-composer > :first-child {
+  border-radius: 15px;
 }
 
-.home-command-card:focus-visible {
-  outline: 2px solid rgba(215, 255, 62, 0.6);
-  outline-offset: 2px;
+/* Rows fade out at the lower edge, which shows that the list goes on. */
+.sidebar-nav-fade {
+  padding-bottom: 14px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+}
+
+.sidebar-group-label {
+  font-family:
+    "IBM Plex Mono", "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
 .home-command-icon {
@@ -286,24 +280,9 @@ code {
   width: 2rem;
   height: 2rem;
   border-radius: 0.6rem;
-  color: #d7ff3e;
-  border: 1px solid rgba(215, 255, 62, 0.22);
-  background: linear-gradient(
-    140deg,
-    rgba(215, 255, 62, 0.16),
-    rgba(215, 255, 62, 0.04)
-  );
-}
-
-.home-live-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #d7ff3e;
+  color: var(--oh-color-logo);
+  border: 1px solid color-mix(in srgb, var(--oh-color-logo) 24%, transparent);
+  background: color-mix(in srgb, var(--oh-color-logo) 9%, transparent);
 }
 
 .home-live-dot {
@@ -314,6 +293,11 @@ code {
   animation: home-live-pulse 2s infinite;
 }
 
+.home-live-dot-idle {
+  background: var(--oh-muted);
+  animation: none;
+}
+
 .home-ghost-button {
   display: inline-flex;
   align-items: center;
@@ -322,15 +306,15 @@ code {
   font-size: 0.75rem;
   font-weight: 500;
   color: inherit;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--oh-contrast) 16%, transparent);
   border-radius: 0.6rem;
-  background: rgba(255, 255, 255, 0.03);
+  background: color-mix(in srgb, var(--oh-contrast) 3%, transparent);
   transition:
     background 200ms ease,
     border-color 200ms ease;
 }
 
 .home-ghost-button:hover {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: color-mix(in srgb, var(--oh-contrast) 7%, transparent);
+  border-color: color-mix(in srgb, var(--oh-contrast) 30%, transparent);
 }

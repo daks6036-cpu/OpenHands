@@ -34,7 +34,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
-import { mkdirSync, existsSync, realpathSync } from "node:fs";
+import { mkdirSync, existsSync, realpathSync, statSync } from "node:fs";
 import {
   chmod,
   readFile,
@@ -45,7 +45,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inflateRawSync } from "node:zlib";
 
@@ -2172,6 +2172,7 @@ function publicLoop(loop) {
     goal: loop.goal,
     repo: loop.repo,
     branch: loop.branch,
+    folder: loop.folder ?? null,
     intervalMinutes: loop.intervalMinutes,
     status: loop.status,
     /** True while a run is in progress; the next one waits for it. */
@@ -2192,11 +2193,9 @@ function publicLoop(loop) {
 async function startLoopRun(loop, { backendUrl, sessionKey }) {
   const goal = loopGoalWithHistory(loop);
   // Loops without a project get a folder each, so they never mix their files.
-  const workingDir = await resolveWorkspace(
-    loop.repo,
-    loop.branch,
-    `loop-${loop.id}`,
-  );
+  const workingDir =
+    loop.folder ??
+    (await resolveWorkspace(loop.repo, loop.branch, `loop-${loop.id}`));
 
   if (loop.workers > 1) {
     const run = await startSwarm({
@@ -2233,6 +2232,7 @@ async function startLoopRun(loop, { backendUrl, sessionKey }) {
     `Standing goal: ${goal}`,
     "",
     "Run one cycle. Do the next useful piece of work. Do not ask for approval.",
+    "Nobody watches this run, so check your own work: run the code and its tests, and fix what fails before you stop.",
     "Report what changed, what you checked, and what is still open.",
   ]
     .filter(Boolean)
@@ -4882,6 +4882,14 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       return;
     }
 
+    // Small and quick, because the sidebar and the home page ask often.
+    if (pathname === "/evercode/api/loops" && method === "GET") {
+      json(res, 200, {
+        loops: loops.forAccount(currentAccount()).map(publicLoop),
+      });
+      return;
+    }
+
     if (pathname === "/evercode/api/loops" && method === "POST") {
       if (
         !enforceRate(
@@ -4918,11 +4926,22 @@ export function createControlPlane({ backendUrl, sessionKey, projectRoot }) {
       const preset =
         SWARM_PRESETS.find((item) => item.id === text(body.preset)) ??
         SWARM_PRESETS[0];
+      const folder = text(body.folder) || null;
+      if (
+        folder &&
+        !(
+          isAbsolute(folder) &&
+          statSync(folder, { throwIfNoEntry: false })?.isDirectory()
+        )
+      ) {
+        throw new Error(`The folder ${folder} does not exist on this server.`);
+      }
       const loop = loops.add(currentAccount(), {
         id: randomUUID(),
         goal,
         repo: text(body.repo) || null,
         branch: text(body.branch) || null,
+        folder,
         intervalMinutes,
         workers,
         preset: preset.id,

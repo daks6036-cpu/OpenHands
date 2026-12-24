@@ -80,8 +80,10 @@ export function ChatInputContainer({
     <div
       ref={chatContainerRef}
       className={cn(
-        "bg-surface box-border content-stretch flex flex-col items-start justify-center p-4 relative rounded-composer w-full",
-        conversationMode === "plan" && "border border-[#597FF4]",
+        "bg-surface box-border content-stretch flex flex-col items-start justify-center p-4 relative rounded-composer w-full border",
+        conversationMode === "plan"
+          ? "border-[#597FF4]"
+          : "border-border focus-within:border-logo/50",
       )}
       onDragOver={(e) => onDragOver(e, disabled)}
       onDragLeave={(e) => onDragLeave(e, disabled)}

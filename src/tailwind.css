@@ -159,9 +159,9 @@
   --color-on-accent: var(--oh-accent-foreground);
   --color-info: var(--oh-info);
   --color-warning: var(--oh-warning);
-  /* Existing update feedback colors and the version dialog's host text hook. */
-  --color-canvas-update: #3b82f6;
-  --color-canvas-update-surface: #1e3a5f;
+  /* Update feedback colors and the version dialog's host text hook. */
+  --color-canvas-update: var(--oh-canvas-update);
+  --color-canvas-update-surface: var(--oh-canvas-update-surface);
   --color-canvas-version-copy: var(--oh-text);
 
   /* Status badge / banner pairs (see status-tone-classes.ts) */
@@ -279,6 +279,8 @@
   --oh-status-success: #1fbd53;
   --oh-status-error: #ff684e;
   --oh-link: var(--cool-grey-100);
+  --oh-canvas-update: #3b82f6;
+  --oh-canvas-update-surface: #1e3a5f;
   --oh-info: oklch(62.3% 0.214 259.815); /* informational blue: content links, update notices */
   /* Status badge fills + inks. Dark palettes keep a translucent tint, so the ink
      is lightened until it clears 4.5:1 on the tint over every panel surface.
@@ -890,7 +892,7 @@ code .token {
 }
 
 @utility home-launcher-top-space {
-  padding-top: max(4rem, 28vh);
+  padding-top: clamp(1rem, 7vh, 5rem);
 }
 
 /* Fixed SVG illustration coordinates stay in pixels in embedded roots. */

@@ -17,7 +17,7 @@ export default [
     route("integrations", "routes/integrations.tsx"),
     route("providers", "routes/providers.tsx"),
     route("library", "routes/library.tsx"),
-    route("agents", "routes/agent-swarm.tsx"),
+    route("agents/:tab?", "routes/agent-swarm.tsx"),
     route("security", "routes/security.tsx"),
     route("system-check", "routes/health-check.tsx"),
     route(

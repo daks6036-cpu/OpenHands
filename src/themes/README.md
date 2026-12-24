@@ -4,6 +4,12 @@ Canvas has three rendering systems: scoped CSS/HeroUI for the interface, Prism
 and Monaco for code, and xterm for terminal output. A palette must cover all of
 them; changing the page background alone is not a complete theme.
 
+## smartoai (default)
+
+The palette of the landing page (`src/styles/brand.css`): near-black surfaces,
+warm off-white text and one acid green for primary actions and the active row.
+It is used until the user picks another palette in Settings → Application.
+
 ## Paper
 
 Paper (`paper`) is an optional light palette printed like an old newspaper:
@@ -14,7 +20,7 @@ inks that stay readable as text; there is no blue in the interface. Code,
 diffs and terminal output follow the same inks: reserved words in bold ink,
 comments faded, literals in the spot and status inks. Select it in Settings →
 Application → Color Theme. It uses the existing `setColorTheme` and browser
-preference; OpenHands-Neutral remains the default. Paper stays light
+preference; smartoai remains the default. Paper stays light
 regardless of the operating system's appearance.
 
 Newsreader is used only for `h1`, `h2`, and `.heading`. Dense controls, message

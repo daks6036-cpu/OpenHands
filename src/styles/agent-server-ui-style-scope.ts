@@ -87,6 +87,8 @@ export const AGENT_SERVER_UI_DEFAULT_CSS_VARIABLES = {
   "--oh-status-success": "#1FBD53",
   "--oh-status-error": "#FF684E",
   "--oh-link": "var(--cool-grey-100)",
+  "--oh-canvas-update": "#3b82f6",
+  "--oh-canvas-update-surface": "#1e3a5f",
   "--oh-info": "oklch(62.3% 0.214 259.815)",
   "--oh-success-soft":
     "color-mix(in srgb, var(--oh-color-success) 10%, transparent)",

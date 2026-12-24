@@ -23,6 +23,7 @@ import {
 } from "#/context/navigation-context";
 import { getPinnedHomeRouteKey } from "#/hooks/use-pinned-home-route";
 import translations from "#/i18n/translation.json";
+import * as controlPlane from "#/utils/control-plane";
 
 const sidebarConversationListMockState = vi.hoisted(() => ({
   renderNestedEscapeMenu: false,
@@ -297,6 +298,7 @@ describe("Sidebar", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     window.localStorage.clear();
     useSidebarStore.setState({ collapsed: false });
     sidebarConversationListMockState.renderNestedEscapeMenu = false;
@@ -798,17 +800,65 @@ describe("Sidebar", () => {
     );
   });
 
-  it.each(["/library", "/customize", "/mcp", "/skills", "/plugins", "/apps"])(
-    "marks the MCP & Skills row as the current page on %s",
-    (path) => {
-      renderSidebar(path);
+  it.each([
+    ["/library", "sidebar-library-link"],
+    ["/customize", "sidebar-library-link"],
+    ["/plugins", "sidebar-library-link"],
+    ["/apps", "sidebar-library-link"],
+    ["/mcp", "sidebar-connectors-link"],
+    ["/skills", "sidebar-skills-link"],
+    ["/agents", "sidebar-agents-link"],
+    ["/agents/always-on", "sidebar-always-on-link"],
+  ])("marks one row as the current page on %s", (path, testId) => {
+    renderSidebar(path);
 
-      expect(screen.getByTestId("sidebar-library-link")).toHaveAttribute(
-        "aria-current",
-        "page",
-      );
-    },
-  );
+    const current = getDesktopSidebar().querySelectorAll(
+      'nav [aria-current="page"]',
+    );
+    expect([...current].map((row) => row.getAttribute("data-testid"))).toEqual([
+      testId,
+    ]);
+  });
+
+  it("folds a group of rows away and remembers the choice", () => {
+    const { unmount } = renderSidebar("/conversations");
+    fireEvent.click(screen.getByTestId("sidebar-group-tools"));
+
+    expect(screen.queryByTestId("sidebar-library-link")).toBeNull();
+    expect(screen.getByTestId("sidebar-always-on-link")).toBeInTheDocument();
+    unmount();
+
+    renderSidebar("/conversations");
+    expect(screen.queryByTestId("sidebar-library-link")).toBeNull();
+    fireEvent.click(screen.getByTestId("sidebar-group-tools"));
+    expect(screen.getByTestId("sidebar-library-link")).toBeInTheDocument();
+  });
+
+  it("keeps the rows of a folded group in the icon rail", () => {
+    window.localStorage.setItem(
+      "evercode-sidebar-closed-groups",
+      JSON.stringify(["tools"]),
+    );
+    useSidebarStore.setState({ collapsed: true });
+    renderSidebar("/conversations");
+
+    expect(screen.getByTestId("sidebar-library-link")).toBeInTheDocument();
+  });
+
+  it("shows a live dot only while a 24/7 agent is on", async () => {
+    vi.spyOn(controlPlane, "listLoops").mockResolvedValueOnce({ loops: [] });
+    const { unmount } = renderSidebar("/conversations");
+    expect(screen.queryByTestId("sidebar-always-on-live")).toBeNull();
+    unmount();
+
+    vi.spyOn(controlPlane, "listLoops").mockResolvedValue({
+      loops: [{ id: "loop-1", running: true } as controlPlane.StandingLoop],
+    });
+    renderSidebar("/conversations");
+    expect(
+      await screen.findByTestId("sidebar-always-on-live"),
+    ).toBeInTheDocument();
+  });
 
   it.each(["/conversations", "/automations"])(
     "does not mark the MCP & Skills row as current on %s",

@@ -1,14 +1,17 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { Radio } from "lucide-react";
 import { I18nKey } from "#/i18n/declaration";
 import { cn } from "#/utils/utils";
 
-export type HomeLauncherMode = "code" | "automate";
+export type HomeLauncherMode = "code" | "automate" | "always-on";
 
 interface HomeLauncherModeToggleProps {
   mode: HomeLauncherMode;
   onChange: (mode: HomeLauncherMode) => void;
+  /** Offer the 24/7 mode. Needs a server that keeps agents running. */
+  showAlwaysOn?: boolean;
 }
 
 const PILL_TRANSITION = {
@@ -107,6 +110,7 @@ function AutomateClockIcon({ active }: { active: boolean }) {
 export function HomeLauncherModeToggle({
   mode,
   onChange,
+  showAlwaysOn = false,
 }: HomeLauncherModeToggleProps) {
   const { t } = useTranslation("openhands");
   const reduceMotion = useReducedMotion();
@@ -130,6 +134,13 @@ export function HomeLauncherModeToggle({
       icon: (active) => <AutomateClockIcon active={active} />,
     },
   ];
+  if (showAlwaysOn) {
+    options.push({
+      value: "always-on",
+      label: t(I18nKey.HOME$ALWAYS_ON_MODE),
+      icon: () => <Radio className="size-4" aria-hidden />,
+    });
+  }
 
   return (
     <div className="flex w-full justify-center">
@@ -138,7 +149,7 @@ export function HomeLauncherModeToggle({
           role="radiogroup"
           aria-label={t(I18nKey.HOME$MODE_TOGGLE_LABEL)}
           data-testid="home-launcher-mode-toggle"
-          className="inline-flex items-center rounded-full bg-surface-raised p-1 text-sm font-medium"
+          className="inline-flex items-center rounded-full border border-border bg-surface p-1 text-sm font-medium"
         >
           {options.map((option) => {
             const isActive = option.value === mode;
@@ -151,21 +162,26 @@ export function HomeLauncherModeToggle({
                 data-testid={`home-launcher-mode-${option.value}`}
                 onClick={() => onChange(option.value)}
                 className={cn(
-                  "relative inline-flex items-center gap-2 rounded-full px-5 py-2",
+                  "relative inline-flex items-center gap-2 rounded-full px-4 py-2 sm:px-5",
                   "cursor-pointer transition-colors",
                   // @spec HL-001 — Labels on the hover pill use the theme's high-emphasis ink
                   isActive ? "text-contrast" : "text-muted hover:text-contrast",
-                  disableAnimation && isActive && "bg-interactive-hover",
+                  disableAnimation && isActive && "bg-interactive-selected",
                 )}
               >
                 {!disableAnimation && isActive ? (
                   <motion.span
                     layoutId="home-launch-mode-pill"
-                    className="absolute inset-0 rounded-full bg-interactive-hover"
+                    className="absolute inset-0 rounded-full bg-interactive-selected"
                     transition={PILL_TRANSITION}
                   />
                 ) : null}
-                <span className="relative z-10 inline-flex size-4 shrink-0 items-center justify-center">
+                <span
+                  className={cn(
+                    "relative z-10 inline-flex size-4 shrink-0 items-center justify-center",
+                    isActive && "text-logo",
+                  )}
+                >
                   {option.icon(isActive)}
                 </span>
                 <span className="relative z-10">{option.label}</span>

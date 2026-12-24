@@ -1,7 +1,8 @@
 /* ── smartoai.agents brand layer ─────────────────────────────────────────────────
    A precision-instrument look: graphite panels, bone type, one acid accent.
-   These classes are scoped to the new surfaces (auth, import, integrations,
-   health, home hero) so the rest of the app keeps its own tokens. */
+   These classes are for the full-page surfaces (auth, import, integrations,
+   health). The default color theme (themes/color-theme/definitions/smartoai.ts)
+   carries the same colors to the rest of the app. */
 
 :root {
   --ec-ink: #0a0b0a;
@@ -1202,10 +1203,6 @@
 }
 
 /* ── Phone and tablet layout ─────────────────────────────────────────── */
-.ec-mobile-tabbar {
-  display: none;
-}
-
 .ec-tabs-scroll {
   overflow-x: auto;
   scrollbar-width: none;
@@ -1217,38 +1214,6 @@
 }
 
 @media (max-width: 767px) {
-  .ec-mobile-tabbar {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 2px;
-    flex-shrink: 0;
-    border-top: 1px solid var(--ec-line);
-    background: rgba(10, 11, 10, 0.96);
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
-    backdrop-filter: blur(14px);
-  }
-
-  .ec-mobile-tab {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    min-height: 48px;
-    border-radius: 12px;
-    font-family: var(--ec-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--ec-bone-faint);
-    text-decoration: none;
-  }
-
-  .ec-mobile-tab-active {
-    color: var(--ec-acid);
-    background: rgba(215, 255, 62, 0.08);
-  }
-
   .ec-surface {
     overflow-x: hidden;
   }

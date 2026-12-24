@@ -117,6 +117,8 @@ export interface StandingLoop {
   goal: string;
   repo: string | null;
   branch: string | null;
+  /** A folder on the server the loop works in, instead of a repository. */
+  folder?: string | null;
   intervalMinutes: number;
   status: string;
   /** A run is in progress. The next one starts after it ends. */
@@ -654,11 +656,14 @@ export const finishOAuth = (input: {
 export const getAccountMe = () =>
   call<{ account: AccountInfo }>("/accounts/me");
 
+export const listLoops = () => call<{ loops: StandingLoop[] }>("/loops");
+
 export const startLoop = (input: {
   goal: string;
   intervalMinutes: number;
   repo?: string;
   branch?: string;
+  folder?: string;
   runNow?: boolean;
   workers?: number;
   preset?: string;

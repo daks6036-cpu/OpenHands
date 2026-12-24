@@ -23,6 +23,7 @@ import SettingsService from "#/api/settings-service/settings-service.api";
 import { MOCK_DEFAULT_USER_SETTINGS } from "#/mocks/handlers";
 import ProfilesService from "#/api/profiles-service/profiles-service.api";
 import GitService from "#/api/git-service/git-service.api";
+import * as controlPlane from "#/utils/control-plane";
 import { useHomeStore } from "#/stores/home-store";
 import { useModelStore } from "#/stores/model-store";
 import {
@@ -485,12 +486,8 @@ describe("HomeChatLauncher", () => {
       ],
       [activeOption, "color", "--oh-contrast"],
       [screen.getByRole("radio", { checked: false }), "color", "--oh-muted"],
-      [
-        screen.getByRole("radiogroup"),
-        "background-color",
-        "--oh-surface-raised",
-      ],
-      [activeOption, "background-color", "--oh-interactive-hover"],
+      [screen.getByRole("radiogroup"), "background-color", "--oh-surface"],
+      [activeOption, "background-color", "--oh-interactive-selected"],
       [screen.getByRole("status"), "color", "--oh-text-secondary"],
     ] as const;
     expect(screen.getByRole("status")).toHaveTextContent(
@@ -586,6 +583,71 @@ describe("HomeChatLauncher", () => {
     expect(
       screen.getByTestId("recommended-automations-rail"),
     ).toBeInTheDocument();
+  });
+
+  it("offers no 24/7 mode where the server cannot keep agents running", async () => {
+    const listLoops = vi
+      .spyOn(controlPlane, "listLoops")
+      .mockRejectedValue(new Error("Not found"));
+    renderLauncher();
+
+    await waitFor(() => expect(listLoops).toHaveBeenCalled());
+    expect(screen.queryByTestId("home-launcher-mode-always-on")).toBeNull();
+    expect(screen.queryByTestId("always-on-panel")).toBeNull();
+  });
+
+  it("starts a 24/7 agent in the picked workspace instead of a chat", async () => {
+    vi.spyOn(controlPlane, "listLoops").mockResolvedValue({ loops: [] });
+    const startLoop = vi
+      .spyOn(controlPlane, "startLoop")
+      .mockResolvedValue({ loop: {} as controlPlane.StandingLoop });
+    const createConversation = vi.spyOn(
+      AgentServerConversationService,
+      "createConversation",
+    );
+    renderLauncher();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("always-on-start"));
+    expect(screen.getByTestId("home-launcher-mode-always-on")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await user.click(screen.getByTestId("open-workspace-button"));
+    await user.click(screen.getByTestId("stub-workspace-dialog-confirm"));
+    await user.click(screen.getByTestId("always-on-interval-360"));
+    await user.click(screen.getByTestId("stub-chat-submit"));
+
+    await waitFor(() => expect(startLoop).toHaveBeenCalledTimes(1));
+    expect(startLoop.mock.calls[0][0]).toEqual({
+      goal: "hello world",
+      intervalMinutes: 360,
+      folder: "/p/app",
+      runNow: true,
+    });
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it("gives the goal back when the 24/7 agent cannot start", async () => {
+    vi.spyOn(controlPlane, "listLoops").mockResolvedValue({ loops: [] });
+    vi.spyOn(controlPlane, "startLoop").mockRejectedValue(
+      new Error("Three loops are active already."),
+    );
+    renderLauncher();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("home-launcher-mode-always-on"));
+    await user.click(screen.getByTestId("stub-chat-submit"));
+
+    await waitFor(() =>
+      expect(mockDisplayErrorToast).toHaveBeenCalledWith(
+        "Three loops are active already.",
+      ),
+    );
+    expect(mockRestoreMessageToInputIfEmpty).toHaveBeenCalledWith(
+      "hello world",
+    );
   });
 
   it("creates a conversation with just the typed query and navigates when no workspace is selected", async () => {
