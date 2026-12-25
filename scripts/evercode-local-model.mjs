@@ -228,9 +228,11 @@ function readLaunchFile(dir) {
 export function readLocalModelLaunch(dir = localModelDir()) {
   const launch = readLaunchFile(dir);
   if (!launch) return null;
+  // Lower priority than the app and the agent: the model uses every processor
+  // it can get, and without this the preview and the chat stall while it works.
   return {
-    command: launch.command,
-    args: serverArgs(launch),
+    command: "nice",
+    args: ["-n", "10", launch.command, ...serverArgs(launch)],
     cwd: dir,
     env: { LLAMA_API_KEY: launch.apiKey },
     healthUrl: `http://127.0.0.1:${launch.port}/health`,

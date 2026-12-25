@@ -260,7 +260,8 @@ describe("free model on this server", () => {
     expect(model.status()).toMatchObject({ available: true, totalBytes: 0 });
     model.install(async () => {});
     const launch = await startWhenInstalled();
-    expect(launch.command).toBe(own);
+    expect(launch.command).toBe("nice");
+    expect(launch.args.slice(0, 3)).toEqual(["-n", "10", own]);
     expect(launch.args).toContain("/models/mine.gguf");
     expect(ranges).toHaveLength(0);
   });
