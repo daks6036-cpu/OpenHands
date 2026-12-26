@@ -5,6 +5,7 @@ import { TiltCard } from "#/components/features/landing/tilt-card";
 import { LandingTicker } from "#/components/features/landing/landing-ticker";
 import { LandingCube } from "#/components/features/landing/landing-cube";
 
+const CARD_TEXT = "card body";
 const BOX = { left: 100, top: 200, width: 400, height: 200 };
 
 describe("tiltFor", () => {
@@ -39,10 +40,10 @@ describe("TiltCard", () => {
   it("writes the tilt variables from the pointer and resets on leave", () => {
     render(
       <TiltCard className="card">
-        <span>content</span>
+        <span>{CARD_TEXT}</span>
       </TiltCard>,
     );
-    const card = screen.getByText("content").parentElement as HTMLElement;
+    const card = screen.getByText(CARD_TEXT).parentElement as HTMLElement;
     card.getBoundingClientRect = () =>
       ({ ...BOX, right: 500, bottom: 400, x: 100, y: 200 }) as DOMRect;
 

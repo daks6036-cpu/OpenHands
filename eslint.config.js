@@ -632,6 +632,7 @@ export default [
       "src/routes/import-repository.tsx",
       "src/components/shared/cookie-consent.tsx",
       "src/components/shared/brand/**/*.tsx",
+      "src/components/features/landing/**/*.tsx",
       "src/components/features/home/rating-prompt.tsx",
       "src/components/features/home/rating-summary.tsx",
       "src/components/features/integrations/agents-panel.tsx",

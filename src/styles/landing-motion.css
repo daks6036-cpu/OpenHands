@@ -225,3 +225,186 @@
     animation: none !important;
   }
 }
+
+/* ── Spotlight that follows the pointer on any tilt card ─────────────────── */
+
+.ec-tilt {
+  position: relative;
+  isolation: isolate;
+}
+
+.ec-tilt::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    260px circle at var(--ec-spot-x, 50%) var(--ec-spot-y, 50%),
+    rgba(215, 255, 62, 0.13),
+    transparent 62%
+  );
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+.ec-tilt:hover::before {
+  opacity: 1;
+}
+
+.ec-tilt > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Example run in the hero ─────────────────────────────────────────────── */
+
+.ec-console-line {
+  animation: ec-line-in 420ms cubic-bezier(0.16, 0.84, 0.3, 1) both;
+}
+
+@keyframes ec-line-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── Headline words rise one by one ──────────────────────────────────────── */
+
+.ec-word {
+  display: inline-block;
+  animation: ec-word-in 620ms cubic-bezier(0.16, 0.84, 0.3, 1) both;
+  animation-delay: var(--ec-word-delay, 0ms);
+  transform-origin: 50% 100%;
+}
+
+@keyframes ec-word-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 0.5em, 0) rotateX(55deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── Magnetic buttons ────────────────────────────────────────────────────── */
+
+.ec-magnetic {
+  transition: transform 220ms cubic-bezier(0.16, 0.84, 0.3, 1);
+  will-change: transform;
+}
+
+/* ── Aurora behind the hero, pulled by the pointer ───────────────────────── */
+
+.ec-aurora-wrap {
+  position: absolute;
+  inset: -10% -5% auto;
+  height: 80vh;
+  pointer-events: none;
+  transform: translate3d(
+    calc(var(--ec-px, 0) * 22px),
+    calc(var(--ec-py, 0) * 16px),
+    0
+  );
+  transition: transform 700ms ease-out;
+}
+
+.ec-aurora {
+  position: absolute;
+  inset: 0;
+  opacity: 0.45;
+  filter: blur(90px);
+  background: conic-gradient(
+    from 180deg at 50% 50%,
+    rgba(215, 255, 62, 0.22),
+    rgba(255, 122, 69, 0.16),
+    rgba(142, 240, 176, 0.18),
+    rgba(215, 255, 62, 0.22)
+  );
+  mask-image: radial-gradient(ellipse at 50% 0%, #000 10%, transparent 70%);
+  animation: ec-aurora-spin 46s linear infinite;
+}
+
+@keyframes ec-aurora-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── FAQ ─────────────────────────────────────────────────────────────────── */
+
+.ec-faq {
+  overflow: hidden;
+  border: 1px solid var(--ec-line);
+  border-radius: 14px;
+  background: var(--ec-panel);
+  transition: border-color 180ms ease;
+}
+
+.ec-faq[open] {
+  border-color: var(--ec-line-strong);
+}
+
+.ec-faq-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ec-faq-plus {
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ec-acid);
+  transition: transform 260ms cubic-bezier(0.16, 0.84, 0.3, 1);
+}
+
+.ec-faq[open] .ec-faq-plus {
+  transform: rotate(45deg);
+}
+
+.ec-faq[open] p {
+  animation: ec-faq-open 280ms ease both;
+}
+
+@keyframes ec-faq-open {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── Reduced motion for the new effects ──────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .ec-console-line,
+  .ec-word,
+  .ec-aurora,
+  .ec-faq[open] p,
+  .ec-scroll-reveal {
+    animation: none !important;
+  }
+
+  .ec-aurora-wrap,
+  .ec-magnetic,
+  .ec-faq-plus {
+    transition: none;
+  }
+
+  .ec-magnetic {
+    transform: none !important;
+  }
+
+  .ec-tilt::before {
+    display: none;
+  }
+}

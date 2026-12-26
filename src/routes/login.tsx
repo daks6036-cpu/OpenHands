@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   ArrowRight,
@@ -15,6 +15,15 @@ import { Mascot } from "#/components/shared/brand/mascot";
 import { LandingCube } from "#/components/features/landing/landing-cube";
 import { LandingTicker } from "#/components/features/landing/landing-ticker";
 import { TiltCard } from "#/components/features/landing/tilt-card";
+import { HeroConsole } from "#/components/features/landing/hero-console";
+import { LandingFaq } from "#/components/features/landing/landing-faq";
+import {
+  CountUp,
+  Magnetic,
+  useActiveSection,
+  Words,
+} from "#/components/features/landing/landing-extras";
+import { pointerOffset } from "#/components/features/landing/use-tilt";
 import { CookieConsent } from "#/components/shared/cookie-consent";
 import { useRefreshChatModel } from "#/hooks/use-refresh-chat-model";
 import { BRAND, readEnv } from "#/utils/brand";
@@ -576,9 +585,37 @@ export default function LoginPage() {
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const activeSection = useActiveSection(["how", "accounts"]);
+
+  // The pointer nudges the aurora and the grid a little, for depth.
+  const onRootPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const root = rootRef.current;
+    if (!root || event.pointerType === "touch") return;
+    const offset = pointerOffset(
+      root.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    );
+    root.style.setProperty("--ec-px", offset.x.toFixed(3));
+    root.style.setProperty("--ec-py", offset.y.toFixed(3));
+  };
+
+  const navClass = (id: string) =>
+    `hover:text-[color:var(--ec-bone)] ${
+      activeSection === id ? "text-[color:var(--ec-acid)]" : ""
+    }`;
+
   return (
-    <div className="ec-surface ec-grain relative flex min-h-dvh flex-col overflow-hidden">
+    <div
+      ref={rootRef}
+      onPointerMove={onRootPointerMove}
+      className="ec-surface ec-grain relative flex min-h-dvh flex-col overflow-hidden"
+    >
       <title>smartoai.agents · always-on agent team</title>
+      <div className="ec-aurora-wrap" aria-hidden="true">
+        <div className="ec-aurora" />
+      </div>
       <div
         className="ec-grid pointer-events-none absolute inset-0"
         aria-hidden="true"
@@ -607,10 +644,18 @@ export default function LoginPage() {
           aria-label="Page sections"
           className="ec-mono ml-auto hidden items-center gap-5 text-[11px] uppercase tracking-[0.12em] text-[color:var(--ec-bone-faint)] md:flex"
         >
-          <a href="#how" className="hover:text-[color:var(--ec-bone)]">
+          <a
+            href="#how"
+            className={navClass("how")}
+            aria-current={activeSection === "how" ? "true" : undefined}
+          >
             How it works
           </a>
-          <a href="#accounts" className="hover:text-[color:var(--ec-bone)]">
+          <a
+            href="#accounts"
+            className={navClass("accounts")}
+            aria-current={activeSection === "accounts" ? "true" : undefined}
+          >
             Accounts
           </a>
           <Link to="/privacy" className="hover:text-[color:var(--ec-bone)]">
@@ -634,11 +679,13 @@ export default function LoginPage() {
           <div className="ec-stagger">
             <p className="ec-label ec-reveal">{BRAND.tagline}</p>
             <h1 className="ec-display ec-reveal ec-reveal-2 mt-4 text-[clamp(2.3rem,5.4vw,4.2rem)]">
-              Your repo keeps
+              <Words text="Your repo keeps" base={0} />
               <br />
-              moving while
+              <Words text="moving while" base={3} />
               <br />
-              <span className="ec-gradient-text">you sleep.</span>
+              <span className="ec-gradient-text">
+                <Words text="you sleep." base={5} />
+              </span>
             </h1>
             <p className="ec-reveal ec-reveal-3 mt-6 max-w-lg text-[15px] leading-relaxed text-[color:var(--ec-bone-dim)]">
               {BRAND.name} is an always-on coding agent. Give it a repository
@@ -648,23 +695,27 @@ export default function LoginPage() {
             </p>
 
             <div className="ec-reveal ec-reveal-3 mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
-              <button
-                type="button"
-                onClick={jumpToAccounts}
-                className="ec-button ec-button-primary ec-button-block sm:w-auto sm:px-6 sm:text-sm"
-              >
-                Start with a passphrase
-                <ArrowRight className="size-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleGuest()}
-                disabled={busy}
-                className="ec-button ec-button-block sm:w-auto sm:px-6 sm:text-sm"
-                data-testid="landing-guest"
-              >
-                {busy ? "Working…" : "Try it as a guest"}
-              </button>
+              <Magnetic>
+                <button
+                  type="button"
+                  onClick={jumpToAccounts}
+                  className="ec-button ec-button-primary ec-button-block sm:w-auto sm:px-6 sm:text-sm"
+                >
+                  Start with a passphrase
+                  <ArrowRight className="size-4" />
+                </button>
+              </Magnetic>
+              <Magnetic>
+                <button
+                  type="button"
+                  onClick={() => void handleGuest()}
+                  disabled={busy}
+                  className="ec-button ec-button-block sm:w-auto sm:px-6 sm:text-sm"
+                  data-testid="landing-guest"
+                >
+                  {busy ? "Working…" : "Try it as a guest"}
+                </button>
+              </Magnetic>
             </div>
 
             <p className="ec-reveal ec-reveal-4 mt-4 text-[12px] leading-relaxed text-[color:var(--ec-bone-faint)]">
@@ -1368,11 +1419,57 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <div className="mt-16 flex justify-center sm:mt-20">
-          <LandingCube />
+        <div className="mt-16 grid items-center gap-10 md:grid-cols-2 sm:mt-20">
+          <div className="flex justify-center">
+            <LandingCube />
+          </div>
+          <div className="flex justify-center md:justify-end">
+            <HeroConsole />
+          </div>
         </div>
 
         <LandingTicker />
+
+        <dl
+          className="ec-scroll-reveal mt-16 grid gap-px overflow-hidden rounded-2xl border border-[color:var(--ec-line)] bg-[color:var(--ec-line)] sm:grid-cols-3"
+          data-testid="landing-stats"
+        >
+          {[
+            {
+              to: 4,
+              suffix: "",
+              label: "agents in every run",
+              note: "planner, implementer, tester, reviewer",
+            },
+            {
+              to: 0,
+              suffix: "",
+              label: "approval dialogs per file",
+              note: "you review the report before any push",
+            },
+            {
+              to: 256,
+              suffix: "-bit",
+              label: "key sealing",
+              note: "AES-256-GCM, one vault per account",
+            },
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              className="bg-[color:var(--ec-ink-2)] px-6 py-6"
+            >
+              <dd className="ec-display text-[clamp(2rem,4vw,2.8rem)] text-[color:var(--ec-acid)]">
+                <CountUp to={stat.to} suffix={stat.suffix} />
+              </dd>
+              <dt className="mt-2 text-[13px] text-[color:var(--ec-bone-dim)]">
+                {stat.label}
+              </dt>
+              <p className="mt-2 text-[11.5px] text-[color:var(--ec-bone-faint)]">
+                {stat.note}
+              </p>
+            </div>
+          ))}
+        </dl>
 
         <section
           id="how"
@@ -1433,6 +1530,8 @@ export default function LoginPage() {
             </Link>
           </div>
         </section>
+
+        <LandingFaq />
       </main>
 
       <footer className="relative z-10 mx-auto w-full max-w-6xl px-4 pb-8 sm:px-8">
