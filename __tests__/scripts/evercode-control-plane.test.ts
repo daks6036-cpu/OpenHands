@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
   agentModel,
@@ -14,11 +15,13 @@ import {
 
 describe("evercode control plane", () => {
   it("parses the GitHub repository forms the import page accepts", () => {
-    expect(parseRepoInput("https://github.com/OpenHands/agent-canvas")).toEqual({
-      owner: "OpenHands",
-      repo: "agent-canvas",
-      url: "https://github.com/OpenHands/agent-canvas",
-    });
+    expect(parseRepoInput("https://github.com/OpenHands/agent-canvas")).toEqual(
+      {
+        owner: "OpenHands",
+        repo: "agent-canvas",
+        url: "https://github.com/OpenHands/agent-canvas",
+      },
+    );
     expect(parseRepoInput("github.com/foo/bar.git/")).toEqual({
       owner: "foo",
       repo: "bar",
@@ -58,8 +61,13 @@ describe("evercode control plane", () => {
       expect(Array.isArray(entry.server.args)).toBe(true);
       expect(typeof entry.binary).toBe("string");
     }
-    const claude = AI_AGENT_CONNECTORS.find((entry) => entry.id === "claude-code");
-    expect(claude?.server).toMatchObject({ command: "claude", args: ["mcp", "serve"] });
+    const claude = AI_AGENT_CONNECTORS.find(
+      (entry) => entry.id === "claude-code",
+    );
+    expect(claude?.server).toMatchObject({
+      command: "claude",
+      args: ["mcp", "serve"],
+    });
   });
 
   // Checked against LiteLLM: with these names it sends the model name of the
@@ -110,9 +118,9 @@ describe("evercode control plane", () => {
     }
     // Plans are distinct and only name roles that exist.
     expect(SWARM_PRESETS.length).toBeGreaterThanOrEqual(6);
-    expect(new Set(SWARM_PRESETS.map((preset: { id: string }) => preset.id)).size).toBe(
-      SWARM_PRESETS.length,
-    );
+    expect(
+      new Set(SWARM_PRESETS.map((preset: { id: string }) => preset.id)).size,
+    ).toBe(SWARM_PRESETS.length);
     for (const preset of SWARM_PRESETS) {
       expect(preset.description.length).toBeGreaterThan(10);
       for (const id of preset.roles) expect(ids).toContain(id);
@@ -123,15 +131,37 @@ describe("evercode control plane", () => {
     expect(plan[0]).toMatchObject({ agent: "implementation", pass: 1 });
     expect(plan[3]).toMatchObject({ agent: "implementation", pass: 2 });
     expect(plan[3].label).toContain("(pass 2)");
-    // Unknown plan falls back to the full roster.
-    expect(resolveSwarmRoles("missing", 2).map((role: { agent: string }) => role.agent)).toEqual([
+    // The team has grown: at least 36 roles and 12 plans, all distinct.
+    expect(SWARM_ROLES.length).toBeGreaterThanOrEqual(36);
+    expect(SWARM_PRESETS.length).toBeGreaterThanOrEqual(12);
+    // Every plan lists each role at most once, so no role is run twice in a plan.
+    for (const preset of SWARM_PRESETS) {
+      expect(new Set(preset.roles).size).toBe(preset.roles.length);
+    }
+    // A new role takes its own worker, not a copy of an older one.
+    const planned = resolveSwarmRoles("plan-first", 6).map(
+      (role: { agent: string }) => role.agent,
+    );
+    expect(planned).toEqual([
+      "planner",
+      "researcher",
       "architect",
       "implementation",
+      "tests",
+      "review",
     ]);
+    // Unknown plan falls back to the full roster.
+    expect(
+      resolveSwarmRoles("missing", 2).map(
+        (role: { agent: string }) => role.agent,
+      ),
+    ).toEqual(["architect", "implementation"]);
   });
 
   it("offers localhost model servers that need no API key", () => {
-    const local = PROVIDER_CATALOG.filter((entry: { local?: boolean }) => entry.local);
+    const local = PROVIDER_CATALOG.filter(
+      (entry: { local?: boolean }) => entry.local,
+    );
     expect(local.length).toBeGreaterThanOrEqual(3);
     for (const entry of local) {
       expect(entry.baseUrl).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+/);

@@ -1624,6 +1624,71 @@ export const SWARM_ROLES = [
     title: "Cost",
     focus: "find wasted tokens, loops and calls that can be avoided",
   },
+  {
+    id: "planner",
+    title: "Planner",
+    focus:
+      "break the goal into ordered tasks, each with a check that proves it",
+  },
+  {
+    id: "researcher",
+    title: "Researcher",
+    focus:
+      "read docs and library sources, then compare options before any code is written",
+  },
+  {
+    id: "e2e",
+    title: "End-to-end",
+    focus: "write and run browser tests for the main user flows",
+  },
+  {
+    id: "migration",
+    title: "Migration",
+    focus: "plan and run data or schema changes, each with a tested rollback",
+  },
+  {
+    id: "typing",
+    title: "Types",
+    focus: "tighten types and remove unsafe casts without changing behaviour",
+  },
+  {
+    id: "error-handling",
+    title: "Error handling",
+    focus: "check error paths, retries, timeouts and the messages users see",
+  },
+  {
+    id: "concurrency",
+    title: "Concurrency",
+    focus: "find races, lost updates and shared state that breaks under load",
+  },
+  {
+    id: "ux-copy",
+    title: "UX copy",
+    focus: "check labels, empty states and error text for clarity and tone",
+  },
+  {
+    id: "seo",
+    title: "SEO & sharing",
+    focus:
+      "check page titles, meta tags and social previews on every public page",
+  },
+  {
+    id: "recovery",
+    title: "Recovery",
+    focus: "check restarts, backups and the steps to restore after a failure",
+  },
+  {
+    id: "cleanup",
+    title: "Cleanup",
+    focus:
+      "remove dead code, unused files and stale config, then prove nothing broke",
+  },
+  {
+    id: "compat",
+    title: "Compatibility",
+    focus:
+      "check browsers, Node versions and operating systems the app supports",
+  },
 ];
 
 /** Named teams of subagents. Each swarm or loop can pick one plan. */
@@ -1682,6 +1747,89 @@ export const SWARM_PRESETS = [
     label: "Quick check (3 agents)",
     description: "A small team for fast checks: build it, test it, review it.",
     roles: ["implementation", "tests", "review"],
+  },
+  {
+    id: "plan-first",
+    label: "Plan first",
+    description:
+      "Research and plan before any edit, then build the planned tasks in order.",
+    roles: [
+      "planner",
+      "researcher",
+      "architect",
+      "implementation",
+      "tests",
+      "review",
+    ],
+  },
+  {
+    id: "feature-full",
+    label: "Full feature",
+    description:
+      "A whole feature: back end, front end, end-to-end tests, accessibility and docs.",
+    roles: [
+      "planner",
+      "backend",
+      "frontend",
+      "tests",
+      "e2e",
+      "accessibility",
+      "docs",
+      "review",
+      "qa",
+    ],
+  },
+  {
+    id: "reliability",
+    label: "Reliability",
+    description:
+      "Find failure paths, races and recovery gaps, then prove each fix with a test.",
+    roles: [
+      "error-handling",
+      "concurrency",
+      "debugging",
+      "tests",
+      "observability",
+      "recovery",
+      "review",
+    ],
+  },
+  {
+    id: "migration",
+    label: "Data migration",
+    description:
+      "Plan a schema or data change, run it with a rollback and verify it end to end.",
+    roles: [
+      "planner",
+      "migration",
+      "data",
+      "tests",
+      "build",
+      "review",
+      "release",
+    ],
+  },
+  {
+    id: "overnight",
+    label: "Overnight upkeep",
+    description:
+      "Quiet upkeep while nobody is watching: cleanup, types, dependencies, tests and docs.",
+    roles: ["cleanup", "typing", "dependencies", "tests", "docs", "review"],
+  },
+  {
+    id: "polish",
+    label: "Polish and reach",
+    description:
+      "Make it clearer and reachable: copy, accessibility, mobile, languages, sharing and browsers.",
+    roles: [
+      "ux-copy",
+      "accessibility",
+      "mobile",
+      "i18n",
+      "seo",
+      "compat",
+      "qa",
+    ],
   },
 ];
 

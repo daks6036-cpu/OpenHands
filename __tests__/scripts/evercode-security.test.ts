@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { Readable } from "node:stream";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";

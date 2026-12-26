@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { Readable } from "node:stream";
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import {
