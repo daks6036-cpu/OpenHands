@@ -12,6 +12,9 @@ import {
 } from "lucide-react";
 import { BrandMark } from "#/components/shared/brand/brand-mark";
 import { Mascot } from "#/components/shared/brand/mascot";
+import { LandingCube } from "#/components/features/landing/landing-cube";
+import { LandingTicker } from "#/components/features/landing/landing-ticker";
+import { TiltCard } from "#/components/features/landing/tilt-card";
 import { CookieConsent } from "#/components/shared/cookie-consent";
 import { useRefreshChatModel } from "#/hooks/use-refresh-chat-model";
 import { BRAND, readEnv } from "#/utils/brand";
@@ -1365,6 +1368,12 @@ export default function LoginPage() {
           </div>
         </div>
 
+        <div className="mt-16 flex justify-center sm:mt-20">
+          <LandingCube />
+        </div>
+
+        <LandingTicker />
+
         <section
           id="how"
           className="scroll-mt-24 mt-20 border-t border-[color:var(--ec-line)] pt-12 sm:mt-28"
@@ -1388,14 +1397,17 @@ export default function LoginPage() {
                 body: "A run log, a diff, the test output and what failed. You review before anything is pushed.",
               },
             ].map((card) => (
-              <div key={card.title} className="ec-card p-5">
+              <TiltCard
+                key={card.title}
+                className="ec-card ec-scroll-reveal p-5"
+              >
                 <p className="text-sm font-semibold text-[color:var(--ec-bone)]">
                   {card.title}
                 </p>
                 <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ec-bone-dim)]">
                   {card.body}
                 </p>
-              </div>
+              </TiltCard>
             ))}
           </div>
           <div className="mt-6 flex flex-wrap gap-3">

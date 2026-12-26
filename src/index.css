@@ -3,6 +3,7 @@
 
 @import "./themes/color-theme/definitions/paper/newsreader.css";
 @import "./styles/brand.css";
+@import "./styles/landing-motion.css";
 
 :root {
   --oh-bg-dark: var(--cool-grey-950);
